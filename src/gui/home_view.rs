@@ -41,8 +41,8 @@ pub fn render_home_view(
             .justify_between()
             .gap_4()
             .child(page_heading(
-                "Overview",
-                "Connect a device and move files over USB, Wi-Fi, or both.",
+                "Devices",
+                "Phones and computers",
             ))
             .child(
                 action_button("btn-top-downloads", "Received files", false)

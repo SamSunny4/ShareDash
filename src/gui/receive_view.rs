@@ -2,13 +2,11 @@ use gpui::{prelude::FluentBuilder, *};
 
 use super::receive::{download_directory, ReceiveActivity, ReceiveStatus, ReceivedFile};
 use super::theme;
-use super::widgets::{
-    action_button, format_bytes, page_heading, panel, section_title, status_pill,
-};
+use super::widgets::{action_button, format_bytes, panel, section_title, status_pill};
 
 pub(super) fn render_receive_view(
     activity: &ReceiveActivity,
-    port: u16,
+    device_name: &str,
     open_folder: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let featured = activity
@@ -16,99 +14,94 @@ pub(super) fn render_receive_view(
         .iter()
         .find(|file| file.status.is_active())
         .or_else(|| activity.files.first());
-    let (heading, description) = match featured.map(|file| file.status) {
-        Some(ReceiveStatus::Receiving | ReceiveStatus::Saving) => (
-            "Incoming file",
-            "Follow your transfer as it arrives on this PC.",
-        ),
-        Some(ReceiveStatus::Completed) => (
-            "File received",
-            "Your file is ready to open from the received files folder.",
-        ),
-        Some(ReceiveStatus::Failed) => (
-            "Transfer interrupted",
-            "Try resending the file from the sending device.",
-        ),
-        None => (
-            "Receive files",
-            "Send a file to this PC from ShareDash on your phone or another computer.",
-        ),
+    let heading = match featured.map(|f| f.status) {
+        Some(ReceiveStatus::Receiving) => "Receiving",
+        Some(ReceiveStatus::Saving) => "Saving",
+        Some(ReceiveStatus::Completed) => "File received",
+        Some(ReceiveStatus::Failed) => "Transfer interrupted",
+        None => "Receive files",
     };
     let destination = download_directory();
-    let folder_name = destination
-        .file_name()
-        .unwrap_or(destination.as_os_str())
-        .to_string_lossy();
-    let folder_parent = destination
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty());
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_5()
-        .p_6()
-        .child(page_heading(heading, description))
-        .child(
-            div()
-                .flex()
-                .items_start()
-                .gap_4()
+    let folder_button =
+        action_button("receive-open-folder", "Open folder", false).on_click(open_folder);
+    let mut root = div().flex().flex_col().gap_5().p_6().child(
+        div()
+            .text_size(px(30.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(heading),
+    );
+    if let Some(file) = featured {
+        root = root
+            .child(featured_card(Some(file), 0))
+            .child(div().flex().child(folder_button));
+    } else {
+        root = root.child(
+            super::widgets::split_card()
+                .child(super::widgets::transfer_art(true))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .child(featured_card(featured, port)),
-                )
-                .child(
-                    panel()
-                        .w(px(248.))
-                        .flex_shrink_0()
-                        .gap_4()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .gap_3()
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(section_title("Save location"))
-                                .child(
-                                    div()
-                                        .text_size(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(folder_name.into_owned()),
-                                )
-                                .when_some(folder_parent, |el, parent| {
-                                    el.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(theme::text_muted())
-                                            .child(parent.display().to_string()),
-                                    )
-                                }),
+                                .text_size(px(25.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Ready to receive"),
                         )
                         .child(
-                            action_button("receive-open-folder", "Open received files", true)
-                                .on_click(open_folder),
-                        ),
+                            div()
+                                .text_color(theme::text_secondary())
+                                .child(format!("Visible nearby as {device_name}")),
+                        )
+                        .child(
+                            div()
+                                .border_t_1()
+                                .border_color(theme::border_card())
+                                .pt_3()
+                                .text_sm()
+                                .child("Save location"),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme::text_secondary())
+                                .child(destination.display().to_string()),
+                        )
+                        .child(div().flex().child(folder_button)),
+                ),
+        );
+    }
+    root.when(activity.files.len() > 1, |el| {
+        el.child(
+            panel()
+                .gap_2()
+                .child(section_title("Recent transfers"))
+                .children(
+                    activity
+                        .files
+                        .iter()
+                        .filter(|file| featured.is_none_or(|featured| file.id != featured.id))
+                        .map(file_row),
                 ),
         )
-        .when(activity.files.len() > 1, |el| {
-            el.child(
-                panel()
-                    .gap_2()
-                    .child(section_title("Other files"))
-                    .children(
-                        activity
-                            .files
-                            .iter()
-                            .filter(|file| featured.is_none_or(|featured| file.id != featured.id))
-                            .map(file_row),
-                    ),
-            )
-        })
+    })
 }
 
-fn featured_card(file: Option<&ReceivedFile>, port: u16) -> Div {
+fn featured_card(file: Option<&ReceivedFile>, _port: u16) -> Div {
+    if let Some(f) = file.filter(|f| f.status.is_active() || f.status == ReceiveStatus::Completed) {
+        return super::widgets::link_progress(
+            &f.name,
+            f.received_bytes,
+            f.total_bytes,
+            f.link_bytes,
+            f.bytes_per_second / 1048576.,
+        );
+    }
     let (label, color, symbol) = match file.map(|file| file.status) {
         Some(ReceiveStatus::Completed) => ("Saved", theme::accent_green(), "✓"),
         Some(ReceiveStatus::Failed) => ("Could not save", theme::accent_red(), "!"),
@@ -118,8 +111,8 @@ fn featured_card(file: Option<&ReceivedFile>, port: u16) -> Div {
     };
     let title = file
         .map(|file| file.name.as_str())
-        .unwrap_or("Waiting for a file");
-    let detail = file.map_or_else(|| format!("Port {port}"), file_detail);
+        .unwrap_or("Ready to receive");
+    let detail = file.map_or_else(|| "Visible to nearby devices".to_string(), file_detail);
 
     div()
         .flex()

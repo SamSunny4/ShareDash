@@ -84,6 +84,7 @@ pub struct ShareDashApp {
     wizard_job: Option<tokio::task::JoinHandle<()>>,
     wizard_generation: u64,
     mode_selected: bool,
+    recent_sends: Vec<(String,String)>,
     receive_activity: ReceiveActivity,
 }
 
@@ -91,7 +92,7 @@ impl ShareDashApp {
     pub fn new(engine: Arc<GuiEngine>, cx: &mut Context<Self>) -> Self {
         let mut app = Self {
             engine: engine.clone(),
-            active_view: ActiveView::Home,
+            active_view: ActiveView::Transfer,
             home_status: HomeStatus {
                 device_name: engine.state.device_name.clone(),
                 server_port: engine.state.server_port,
@@ -108,6 +109,7 @@ impl ShareDashApp {
             transfer_state: TransferViewState::default(),
             info_state: InfoViewState::default(),
             wizard_job: None, wizard_generation: 0, mode_selected: false,
+            recent_sends: Vec::new(),
             receive_activity: ReceiveActivity::default(),
         };
 
@@ -261,6 +263,9 @@ impl ShareDashApp {
                     view.home_status.wifi_enabled = data.wifi_on;
                     let peer_changed = view.home_status.paired_peer != data.paired;
                     view.home_status.paired_peer = data.paired.clone();
+                    if view.home_status.pending_pair.is_none() && data.pending_data.is_some() && !view.transfer_state.is_transferring {
+                        view.active_view = ActiveView::Home;
+                    }
                     view.home_status.pending_pair = data.pending_data;
 
                     view.wizard_state.usb_connected = data.usb_ok;
@@ -798,6 +803,10 @@ impl ShareDashApp {
                                 view.transfer_state.is_transferring = false;
                                 match res {
                                     Ok(Ok(result_data)) => {
+                                        if result_data.integrity_ok {
+                                            view.recent_sends.insert(0,(result_data.file_name.clone(),view.transfer_state.target_name.clone()));
+                                            view.recent_sends.truncate(8);
+                                        }
                                         view.transfer_state.completed_result = Some(result_data);
                                     }
                                     Ok(Err(e)) => {
@@ -830,53 +839,22 @@ impl Render for ShareDashApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = div()
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .bg(theme::bg_base())
             .text_color(theme::text_primary())
             .font_family("Segoe UI");
 
-        // ── Top Header Banner ─────────────────────────────────
-        root = root.child(banner(
-            &self.home_status.device_name,
-            self.home_status.server_port,
-        ));
-        root = root.child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .gap_2()
-                .px_6()
-                .pb_3()
-                .bg(theme::bg_surface())
-                .border_b_1()
-                .border_color(theme::border_default())
-                .children(
-                    [
-                        (ActiveView::Home, "nav-home", "Overview"),
-                        (ActiveView::Wizard, "nav-phone", "Connect phone"),
-                        (ActiveView::PcToPc, "nav-pc", "Connect PC"),
-                        (ActiveView::Transfer, "nav-transfer", "Transfer"),
-                        (ActiveView::Receive, "nav-receive", "Receive"),
-                        (ActiveView::Info, "nav-info", "Device details"),
-                    ]
-                    .into_iter()
-                    .filter(|(view, _, _)| *view != ActiveView::Wizard || self.home_status.paired_peer.is_none())
-                    .map(|(view, id, label)| {
-                        nav_button(id, label, self.active_view == view).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                if this.active_view != view {
-                                    this.navigate_to(view, cx);
-                                }
-                            },
-                        ))
-                    }),
-                ),
-        );
-
+        let mut sidebar = div().w(px(192.)).flex_shrink_0().h_full().flex().flex_col().p_3().gap_2()
+            .bg(theme::bg_inset()).border_r_1().border_color(theme::border_card())
+            .child(div().flex().items_center().gap_2().mb_5().child(android_mark()).child(section_title("ShareDash")));
+        for (view,id,label) in [(ActiveView::Transfer,"nav-send","Send"),(ActiveView::Receive,"nav-receive","Receive"),(ActiveView::Home,"nav-devices","Devices")] {
+            let selected = self.active_view == view || (view==ActiveView::Home && matches!(self.active_view,ActiveView::Wizard|ActiveView::PcToPc|ActiveView::Info));
+            sidebar=sidebar.child(nav_button(id,label,selected).on_click(cx.listener(move |this,_,_,cx|this.navigate_to(view,cx))));
+        }
         if self.home_status.paired_peer.is_some() && !self.transfer_state.is_transferring
             && !self.receive_activity.files.iter().any(|f| f.status.is_active()) {
-            root = root.child(action_button("disconnect-peer", "Disconnect device", false)
+            sidebar = sidebar.child(action_button("disconnect-peer", "Disconnect device", false)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.wizard_generation += 1;
                     if let Some(job) = this.wizard_job.take() { job.abort(); }
@@ -907,6 +885,7 @@ impl Render for ShareDashApp {
                 })));
         }
 
+        root = root.child(sidebar.child(div().flex_1()).child(div().border_t_1().border_color(theme::border_card()).p_3().flex().flex_col().child(self.home_status.device_name.clone()).child(div().text_xs().text_color(theme::text_muted()).child("This PC"))));
         // ── Active View Dispatcher ────────────────────────────
         let content = match self.active_view {
             ActiveView::Home => {
@@ -1079,6 +1058,17 @@ impl Render for ShareDashApp {
                         }).detach();
                         cx.notify();
                     }),
+                    cx.listener(|this,paths: &ExternalPaths,_,cx|{
+                        let [path]=paths.paths() else {this.transfer_state.error_message=Some("Choose one file or folder.".into());cx.notify();return;};
+                        let path=path.clone();
+                        let Ok(meta)=std::fs::metadata(&path) else {return;};
+                        this.transfer_state.is_directory=meta.is_dir();
+                        this.transfer_state.selected_file_size=if meta.is_dir(){super::engine::get_directory_size(&path)}else{meta.len()};
+                        this.transfer_state.selected_file_name=path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        this.transfer_state.selected_path=Some(path);
+                        this.transfer_state.error_message=None;
+                        cx.notify();
+                    }),
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::Home, cx)),
                     cx.listener(|_this, _, _, cx| {
                         // Browse file via native Windows dialog on a dedicated thread to avoid COM conflicts
@@ -1171,7 +1161,7 @@ impl Render for ShareDashApp {
             }
             ActiveView::Receive => render_receive_view(
                 &self.receive_activity,
-                self.home_status.server_port,
+                &self.home_status.device_name,
                 cx.listener(|_, _, _, _| open_download_directory()),
             ),
             ActiveView::Info => render_info_view(
@@ -1202,6 +1192,11 @@ impl Render for ShareDashApp {
             ),
         };
 
+        let content = if self.active_view == ActiveView::Transfer && !self.recent_sends.is_empty() {
+            content.child(panel().child(section_title("Recently sent")).children(self.recent_sends.iter().map(|(name,peer)|
+                div().flex().justify_between().child(name.clone()).child(div().text_color(theme::text_secondary()).child(peer.clone()))
+            )))
+        } else {content};
         root.child(
             div()
                 .id(SharedString::from(format!(

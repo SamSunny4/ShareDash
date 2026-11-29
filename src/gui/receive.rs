@@ -143,7 +143,7 @@ impl ChunkReceiver {
                         file_id,
                         name,
                         "ACTIVE".into(),
-                        vec![TransportMetrics::new(label.into(), kind)],
+                        vec![{ let mut metric=TransportMetrics::new(label.into(),kind); metric.total_bytes_recv=received; metric }],
                         total_bytes,
                         received,
                         0.0,
@@ -189,6 +189,7 @@ pub(super) struct ReceivedFile {
     pub name: String,
     pub status: ReceiveStatus,
     pub received_bytes: u64,
+    pub link_bytes: Option<(u64,u64)>,
     pub total_bytes: Option<u64>,
     pub bytes_per_second: f64,
     pub usb: bool,
@@ -233,6 +234,11 @@ impl ReceiveActivity {
             name: telemetry.title.clone(),
             status,
             received_bytes,
+            link_bytes: {
+                let usb = telemetry.transports.iter().filter(|t| t.transport_kind == TransportKind::Usb).map(|t|t.total_bytes_recv).sum::<u64>();
+                let wifi = telemetry.transports.iter().filter(|t| t.transport_kind != TransportKind::Usb).map(|t|t.total_bytes_recv).sum::<u64>();
+                (usb + wifi == received_bytes).then_some((wifi,usb))
+            },
             total_bytes,
             bytes_per_second: if aggregate.elapsed_seconds > 0.0 {
                 received_bytes as f64 / aggregate.elapsed_seconds

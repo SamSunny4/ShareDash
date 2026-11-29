@@ -1423,12 +1423,14 @@ pub async fn receive_transfer_chunk(
 
         if usb_b > 0 {
             let mut m = crate::transport::r#trait::TransportMetrics::new("USB Fast-Path".to_string(), TransportKind::Usb);
+            m.total_bytes_recv = usb_b;
             m.current_mbps = usb_mb_s;
             m.rtt_ms = 0.4;
             metrics.push(m);
         }
         if wifi_b > 0 || usb_b == 0 {
             let mut m = crate::transport::r#trait::TransportMetrics::new("5GHz Wi-Fi".to_string(), TransportKind::WifiDirect);
+            m.total_bytes_recv = wifi_b;
             m.current_mbps = wifi_mb_s;
             m.rtt_ms = 2.0;
             metrics.push(m);

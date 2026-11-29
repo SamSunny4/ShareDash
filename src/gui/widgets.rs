@@ -335,7 +335,11 @@ pub fn action_button(id: &str, label: &str, primary: bool) -> Stateful<Div> {
         })
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xffffff))
+        .text_color(if primary {
+            rgb(0x142b1d)
+        } else {
+            rgb(0xf1f5f3)
+        })
         .hover(move |s| {
             s.bg(if primary {
                 theme::button_hover()
@@ -357,7 +361,7 @@ pub fn back_button() -> Stateful<Div> {
         .text_size(px(12.0))
         .text_color(theme::text_secondary())
         .hover(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
-        .child("← Overview")
+        .child("← Devices")
 }
 pub fn nav_button(id: &str, label: &str, active: bool) -> Stateful<Div> {
     div()
@@ -365,15 +369,19 @@ pub fn nav_button(id: &str, label: &str, active: bool) -> Stateful<Div> {
         .tab_index(0)
         .focus(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
         .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_3()
+        .min_h(px(42.))
         .px_4()
         .py_2()
         .rounded(theme::corner_sm())
-        .text_size(px(13.0))
+        .text_size(px(15.0))
         .font_weight(FontWeight::MEDIUM)
         .bg(if active {
             theme::bg_active()
         } else {
-            theme::bg_surface()
+            theme::bg_inset()
         })
         .text_color(if active {
             theme::accent_blue()
@@ -381,6 +389,11 @@ pub fn nav_button(id: &str, label: &str, active: bool) -> Stateful<Div> {
             theme::text_secondary()
         })
         .hover(|s| s.bg(theme::bg_hover()).text_color(theme::text_primary()))
+        .child(div().font_family("Segoe Fluent Icons").child(match label {
+            "Send" => "\u{e898}",
+            "Receive" => "\u{e896}",
+            _ => "\u{e772}",
+        }))
         .child(label.to_owned())
 }
 pub fn banner(device_name: &str, port: u16) -> Div {
@@ -754,4 +767,266 @@ pub fn transfer_result_box(r: &TransferResultData) -> Div {
             "The sender reported a worker error. Check the destination before using this file."
         },
     ))
+}
+
+pub fn link_progress(
+    name: &str,
+    done: u64,
+    total: Option<u64>,
+    split: Option<(u64, u64)>,
+    rate: f64,
+) -> Div {
+    let total = total.filter(|n| *n > 0);
+    let label = total
+        .map(|n| format!("{:.0}%", (100. * done as f64 / n as f64).min(100.)))
+        .unwrap_or_else(|| "↓".into());
+    let gauge = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let mut ticks = PathBuilder::stroke(px(1.));
+            for index in 0..60 {
+                let angle = index as f32 * std::f32::consts::TAU / 60.;
+                let tip = if index % 5 == 0 { 105. } else { 101. };
+                for (radius, start) in [(99., true), (tip, false)] {
+                    let pt = point(
+                        center.x + px(radius * angle.sin()),
+                        center.y - px(radius * angle.cos()),
+                    );
+                    if start {
+                        ticks.move_to(pt);
+                    } else {
+                        ticks.line_to(pt);
+                    }
+                }
+            }
+            if let Ok(path) = ticks.build() {
+                window.paint_path(path, rgb(0x476064));
+            }
+            let mut stroke = |fraction: f64, direction: f64, color: Hsla| {
+                if fraction <= 0. {
+                    return;
+                }
+                let mut path = PathBuilder::stroke(px(9.));
+                let steps = (128. * fraction).ceil() as usize;
+                for step in 0..=steps {
+                    let a =
+                        fraction * direction * std::f64::consts::TAU * step as f64 / steps as f64;
+                    let p = point(
+                        center.x + px(93. * a.sin() as f32),
+                        center.y - px(93. * a.cos() as f32),
+                    );
+                    if step == 0 {
+                        path.move_to(p);
+                    } else {
+                        path.line_to(p);
+                    }
+                }
+                if let Ok(p) = path.build() {
+                    window.paint_path(p, color);
+                }
+            };
+            stroke(1., 1., theme::border_default());
+            if let Some(n) = total {
+                if let Some((wifi, usb)) = split {
+                    stroke((wifi as f64 / n as f64).min(1.), 1., theme::accent_green());
+                    stroke((usb as f64 / n as f64).min(1.), -1., theme::accent_cyan());
+                } else {
+                    stroke(
+                        (done as f64 / n as f64).min(1.),
+                        1.,
+                        theme::text_secondary(),
+                    );
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full();
+    let mut details = div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .text_size(px(24.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
+                .child(name.to_owned()),
+        );
+    for (label, bytes, color) in [
+        ("Wi-Fi", split.map(|v| v.0), theme::accent_green()),
+        ("USB", split.map(|v| v.1), theme::accent_cyan()),
+    ] {
+        details = details.child(
+            div()
+                .flex()
+                .justify_between()
+                .border_b_1()
+                .border_color(theme::border_card())
+                .pb_2()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(34.))
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(if label == "USB" {
+                            rgb(0x243a46)
+                        } else {
+                            rgb(0x283e33)
+                        })
+                        .text_color(color)
+                        .font_family("Segoe Fluent Icons")
+                        .child(if label == "USB" {
+                            "\u{e88e}"
+                        } else {
+                            "\u{e701}"
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                        .children(bytes.filter(|_| done > 0 && rate > 0.).map(|n| {
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_secondary())
+                                .child(format!("{:.1} MiB/s", rate * n as f64 / done as f64))
+                        })),
+                )
+                .child(bytes.map(format_bytes).unwrap_or_else(|| "—".into())),
+        );
+    }
+    details = details.child(
+        div()
+            .flex()
+            .justify_between()
+            .child(
+                div()
+                    .text_color(theme::text_secondary())
+                    .child("Combined speed"),
+            )
+            .child(format!("{rate:.1} MiB/s")),
+    );
+    let amount = total
+        .map(|n| format!("{} of {}", format_bytes(done), format_bytes(n)))
+        .unwrap_or_else(|| format_bytes(done));
+    split_card()
+        .child(
+            div()
+                .w(relative(0.39))
+                .h_full()
+                .flex_shrink_0()
+                .bg(rgb(0x1c3034))
+                .justify_center()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .relative()
+                        .size(px(212.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(gauge)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .child(div().text_size(px(48.)).child(label))
+                                .children(total.filter(|n| *n > done && rate > 0.).map(|n| {
+                                    div().text_xs().text_color(theme::text_secondary()).child(
+                                        format!(
+                                            "{} s left",
+                                            ((n - done) as f64 / (rate * 1048576.)).ceil() as u64
+                                        ),
+                                    )
+                                })),
+                        ),
+                )
+                .child(amount),
+        )
+        .child(details.p_6().justify_center())
+}
+pub fn android_mark() -> Div {
+    // Android adaptive icon foreground, scaled from its 108-unit viewport.
+    let mark = canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let pos = |x: f32, y: f32| {
+                point(
+                    bounds.origin.x + px((x - 18.) * 0.5),
+                    bounds.origin.y + px((y - 18.) * 0.5),
+                )
+            };
+            for (y, color) in [(38., 0x06b6d4), (70., 0x3b82f6)] {
+                let mut path = PathBuilder::stroke(px(2.));
+                path.move_to(pos(38., 54.));
+                path.line_to(pos(70., y));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            }
+            for (x, y, r, color) in [
+                (38., 54., 12., 0x3b82f6),
+                (70., 38., 10., 0x06b6d4),
+                (70., 70., 10., 0x10b981),
+                (38., 54., 4., 0xffffff),
+            ] {
+                window.paint_quad(
+                    fill(
+                        Bounds::new(pos(x - r, y - r), size(px(r), px(r))),
+                        rgb(color),
+                    )
+                    .corner_radii(px(r / 2.)),
+                );
+            }
+        },
+    )
+    .size(px(36.));
+    div().rounded_md().bg(rgb(0x161a22)).child(mark)
+}
+
+pub fn split_card() -> Div {
+    div()
+        .flex()
+        .w_full()
+        .min_h(px(300.))
+        .rounded(theme::corner_xl())
+        .overflow_hidden()
+        .border_1()
+        .border_color(theme::border_card())
+        .bg(theme::bg_surface())
+}
+pub fn transfer_art(receive: bool) -> Div {
+    use std::sync::{Arc, OnceLock};
+    static SEND: OnceLock<Arc<Image>> = OnceLock::new();
+    static RECEIVE: OnceLock<Arc<Image>> = OnceLock::new();
+    let (slot, data): (_, &[u8]) = if receive {
+        (&RECEIVE, include_bytes!("../../assets/windows-receive.png"))
+    } else {
+        (&SEND, include_bytes!("../../assets/windows-send.png"))
+    };
+    let art = slot
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec())))
+        .clone();
+    div()
+        .w(relative(0.39))
+        .flex_shrink_0()
+        .bg(rgb(0x192a2e))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(img(art).w_full().h(px(298.)).object_fit(ObjectFit::Contain))
 }
