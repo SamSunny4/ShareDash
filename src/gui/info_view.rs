@@ -30,6 +30,7 @@ pub fn render_info_view(
     on_open_wifi_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_open_hotspot_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_open_downloads: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_open_logs: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let mut root = div()
         .flex()
@@ -68,6 +69,9 @@ pub fn render_info_view(
             .child(
                 action_button("btn-open-folder", "Received files", true)
                     .on_click(on_open_downloads),
+            )
+            .child(
+                action_button("btn-open-logs", "Transfer logs", false).on_click(on_open_logs),
             ),
     );
 

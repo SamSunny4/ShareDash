@@ -179,6 +179,7 @@ class UdpDiscoveryManager(
                         appVersion = appVer,
                         isCompatible = isCompat,
                         supportedBridges = bridges,
+                        candidateIps = (peerMap[devId]?.candidateIps.orEmpty() + ip).distinct().takeLast(24),
                         lastSeenTimestamp = System.currentTimeMillis()
                     )
 

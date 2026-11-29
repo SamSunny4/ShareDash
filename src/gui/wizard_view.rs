@@ -9,7 +9,7 @@ use gpui::*;
 #[derive(Clone, Debug)]
 pub struct WizardViewState {
     pub current_phase: u8,
-    pub is_running: bool,
+    pub needs_choice: bool,
     pub waiting_for_usb: bool,
     pub usb_connected: bool,
     pub usb_name: Option<String>,
@@ -35,7 +35,7 @@ impl Default for WizardViewState {
     fn default() -> Self {
         Self {
             current_phase: 1,
-            is_running: false,
+            needs_choice: false,
             waiting_for_usb: false,
             usb_connected: false,
             usb_name: None,
@@ -64,6 +64,7 @@ pub fn render_wizard_view(
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_skip_usb: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_enable_wifi: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_continue_usb_only: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_proceed_to_send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -131,7 +132,7 @@ pub fn render_wizard_view(
                     ),
             );
     } else {
-        p1_card = p1_card.child(status_warn("Continuing in Wireless Mode without USB."));
+        p1_card = p1_card.child(status_spin("Checking the USB connection…"));
     }
     if state.current_phase == 1 { root = root.child(p1_card); }
 
@@ -190,10 +191,6 @@ pub fn render_wizard_view(
                         .child(
                             action_button("btn-enable-wifi", "Open Wi-Fi settings", true)
                                 .on_click(on_enable_wifi),
-                        )
-                        .child(
-                            action_button("btn-usb-only", "Use USB only", false)
-                                .on_click(on_continue_usb_only),
                         ),
                 );
         }
@@ -213,18 +210,11 @@ pub fn render_wizard_view(
             } else {
                 theme::border_card()
             })
-            .child(phase_header(3, "Set up the wireless connection"))
-            .child(status_ok(&format!(
-                "Host: {} · {}",
-                state.host_choice, state.host_reason
-            )))
+            .child(phase_header(state.current_phase, "Set up the wireless connection"))
             .child(if !state.hotspot_ssid.is_empty() {
-                status_ok(&format!(
-                    "Hotspot Active: SSID='{}', Band={}",
-                    state.hotspot_ssid, state.hotspot_band
-                ))
+                tree_item("Network", &state.hotspot_ssid, true)
             } else {
-                status_spin("Check your phone to finish Wi-Fi setup…")
+                tree_item("Host", &state.host_choice, true)
             });
         root = root.child(p3_card);
     }
@@ -289,6 +279,11 @@ pub fn render_wizard_view(
             )
             .child(log_list(&state.logs[state.logs.len().saturating_sub(1)..])),
     );
+    if state.needs_choice {
+        root = root.child(div().flex().gap_3()
+            .child(action_button("btn-retry-wifi", "Retry connection", true).on_click(on_retry))
+            .child(action_button("btn-usb-only", "Use USB only", false).on_click(on_continue_usb_only)));
+    }
 
     root
 }

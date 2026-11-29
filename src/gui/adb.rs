@@ -78,10 +78,10 @@ pub async fn ensure_reverse(adb: &str, serial: &str, server_port: u16) {
     run_on_device(adb, serial, &["reverse", &bridge, &desktop_server]).await;
 }
 
-pub async fn ensure_forward(adb: &str, serial: &str) -> bool {
+async fn has_phone_forward(adb: &str, serial: &str) -> bool {
     let bridge = format!("tcp:{BRIDGE_PORT}");
     let phone_server = format!("tcp:{PHONE_PORT}");
-    if run_on_device(adb, serial, &["forward", "--list"])
+    run_on_device(adb, serial, &["forward", "--list"])
         .await
         .is_some_and(|output| {
             String::from_utf8_lossy(&output.stdout).lines().any(|line| {
@@ -91,9 +91,21 @@ pub async fn ensure_forward(adb: &str, serial: &str) -> bool {
                     && fields.next() == Some(phone_server.as_str())
             })
         })
-    {
+}
+
+pub(super) async fn physical_phone_forward_is_ready() -> bool {
+    let Some(adb) = find().await else { return false };
+    let Some(device) = run_command(Command::new(&adb).args(["-d", "get-serialno"])).await else { return false };
+    let serial = String::from_utf8_lossy(&device.stdout);
+    has_phone_forward(&adb, serial.trim()).await
+}
+
+pub async fn ensure_forward(adb: &str, serial: &str) -> bool {
+    if has_phone_forward(adb, serial).await {
         return true;
     }
+    let bridge = format!("tcp:{BRIDGE_PORT}");
+    let phone_server = format!("tcp:{PHONE_PORT}");
     run_on_device(adb, serial, &["forward", &bridge, &phone_server])
         .await
         .is_some()

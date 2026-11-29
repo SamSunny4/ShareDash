@@ -19,11 +19,27 @@ use crate::server::api::{receive_transfer_chunk, AppState};
 use crate::transport::r#trait::TransportMetrics;
 
 type ChunkResponse = Result<Json<Value>, (StatusCode, Json<Value>)>;
-type FileReceipt = Arc<tokio::sync::Mutex<Option<(Instant, u64)>>>;
+type ChunkReceipt = Arc<tokio::sync::Mutex<Option<(u64, u64)>>>;
+
+struct FileReceipt {
+    touched: Instant,
+    completed: Option<u64>,
+    chunks: HashMap<u64, ChunkReceipt>,
+}
+
+impl Default for FileReceipt {
+    fn default() -> Self {
+        Self {
+            touched: Instant::now(),
+            completed: None,
+            chunks: HashMap::new(),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ChunkReceiver {
-    receipts: Mutex<HashMap<Uuid, FileReceipt>>,
+    receipts: Mutex<HashMap<Uuid, Arc<Mutex<FileReceipt>>>>,
 }
 
 impl ChunkReceiver {
@@ -70,33 +86,53 @@ impl ChunkReceiver {
         let receipt = {
             let mut receipts = self.receipts.lock();
             receipts.retain(|_, receipt| {
-                Arc::strong_count(receipt) > 1
-                    || receipt.try_lock().is_ok_and(|entry| {
-                        entry.is_some_and(|(finished, _)| {
-                            finished.elapsed() < Duration::from_secs(300)
-                        })
-                    })
+                Arc::strong_count(receipt) > 1 || receipt.lock().touched.elapsed() < Duration::from_secs(300)
             });
             receipts.entry(file_id).or_default().clone()
         };
-        // Keep a retry of the final chunk from starting a fresh receiver session.
-        let mut receipt = receipt.lock().await;
-        if let Some((_, total_chunks)) = *receipt {
-            return Ok(Json(json!({
-                "success": true, "chunk_id": chunk_id,
-                "completed_chunks": total_chunks, "total_chunks": total_chunks,
-            })));
+        let ack = |done, total| Ok(Json(json!({"success": true, "chunk_id": chunk_id,
+            "completed_chunks": done, "total_chunks": total})));
+        let slot = {
+            let mut entry = receipt.lock();
+            entry.touched = Instant::now();
+            if let Some(total) = entry.completed {
+                return ack(total, total);
+            }
+            // Unidentified legacy uploads can reuse filenames and chunk numbers.
+            let key = if has_batch { chunk_id } else { 0 };
+            entry.chunks.entry(key).or_default().clone()
+        };
+        let mut previous = slot.lock().await;
+        if let Some(total) = receipt.lock().completed {
+            return ack(total, total);
+        }
+        if let Some((done, total)) = *previous {
+            return ack(done, total);
         }
 
         let received = body.len() as u64;
+        let started = Instant::now();
         let result = receive_transfer_chunk(State(state.clone()), headers, body).await;
+        let (status, reason) = match &result {
+            Ok(_) => (200, None),
+            Err((status, Json(error))) => (status.as_u16(), error.get("error")),
+        };
+        super::transfer_log::record("receive_chunk", json!({"id":file_id, "file":name, "file_bytes":total_bytes,
+            "chunk":chunk_id, "bytes":received, "link":if usb {"USB"} else {"Wi-Fi"},
+            "processing_ms":started.elapsed().as_millis(), "status":status, "reason":reason}));
         match &result {
             Ok(Json(response)) => {
                 let done = response["completed_chunks"].as_u64().unwrap_or(0);
                 let total = response["total_chunks"].as_u64().unwrap_or(1);
-                if done >= total && has_batch {
-                    *receipt = Some((Instant::now(), total));
-                } else if done == 1 && total > 1 {
+                if has_batch {
+                    *previous = Some((done, total));
+                    if done >= total {
+                        let mut entry = receipt.lock();
+                        entry.completed = Some(total);
+                        entry.chunks.clear();
+                    }
+                }
+                if done == 1 && total > 1 {
                     // The shared receiver throttles telemetry, including on its first chunk.
                     let (label, kind) = if usb {
                         ("USB", TransportKind::Usb)
@@ -251,6 +287,11 @@ pub(super) async fn monitor(
     loop {
         match incoming.recv().await {
             Ok(event) => {
+                let elapsed = event.aggregate.elapsed_seconds;
+                let bytes = event.aggregate.total_bytes_transferred;
+                super::transfer_log::record("receive_progress", json!({"id":event.transfer_id,
+                    "status":event.status, "bytes":bytes, "elapsed_s":elapsed,
+                    "mib_s":(elapsed > 0.0).then(|| bytes as f64 / (elapsed * 1048576.0))}));
                 activity.send_if_modified(|state| state.update(&event));
                 let _ = telemetry.send(event);
             }

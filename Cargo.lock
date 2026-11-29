@@ -5543,9 +5543,12 @@ dependencies = [
  "chrono",
  "clap",
  "crc32fast",
+ "flate2",
  "futures",
  "gpui",
  "hex",
+ "http-body-util",
+ "hyper-util",
  "local-ip-address",
  "memmap2",
  "parking_lot",
@@ -5566,6 +5569,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

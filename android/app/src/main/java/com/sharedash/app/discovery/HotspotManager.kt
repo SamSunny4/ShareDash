@@ -10,6 +10,7 @@ import android.net.wifi.SupplicantState
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.util.Log
@@ -17,7 +18,16 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Random
+import kotlin.coroutines.resume
 
 sealed class HotspotState {
     object Idle : HotspotState()
@@ -37,8 +47,7 @@ class HotspotManager(private val context: Context) {
     private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val p2pManager = context.applicationContext.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private var p2pChannel: WifiP2pManager.Channel? = null
-    private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
-    private var isP2pGroupActive = false
+    private var setupJob: Job? = null
 
     private val _hotspotState = MutableStateFlow<HotspotState>(HotspotState.Idle)
     val hotspotState: StateFlow<HotspotState> = _hotspotState.asStateFlow()
@@ -116,285 +125,122 @@ class HotspotManager(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun start5GHzHotspot(onSuccess: ((ssid: String, password: String, gateway: String) -> Unit)? = null) {
         if (_hotspotState.value == HotspotState.Starting) return
-        if (!hasHotspotPermission()) {
-            _hotspotState.value = HotspotState.Error("Wi-Fi / Location permission required for Hotspot")
+        val manager = p2pManager
+        val channel = p2pChannel
+        if (!hasHotspotPermission() || manager == null || channel == null) {
+            _hotspotState.value = HotspotState.Error("Wi-Fi Direct is unavailable or needs permission")
             return
         }
 
-        if (_hotspotState.value is HotspotState.Active) {
-            val active = _hotspotState.value as HotspotState.Active
-            onSuccess?.invoke(active.ssid, active.password, active.ipAddress)
-            return
-        }
-
+        val previous = _hotspotState.value as? HotspotState.Active
         _hotspotState.value = HotspotState.Starting
-        Log.i(TAG, "Initiating 5GHz Wi-Fi Direct Autonomous Group (DIRECT-SD)...")
-
-
-        // 2. Force-off any existing or lingering Wi-Fi Direct group / Hotspot state
-        forceStopPreviousDirectGroup {
-            // 3. Start fresh 5GHz P2P Group
-            start5GHzP2pGroup(onSuccess)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun forceStopPreviousDirectGroup(onCleaned: () -> Unit) {
-        val mgr = p2pManager
-        val channel = p2pChannel ?: try {
-            mgr?.initialize(context.applicationContext, context.mainLooper, null)?.also { p2pChannel = it }
-        } catch (_: Exception) { null }
-
-        try {
-            hotspotReservation?.close()
-            hotspotReservation = null
-        } catch (_: Exception) {}
-
-        if (mgr != null && channel != null) {
+        setupJob = CoroutineScope(Dispatchers.Main.immediate).launch {
             try {
-                mgr.cancelConnect(channel, null)
-                mgr.removeGroup(channel, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        Log.i(TAG, "Previous Wi-Fi Direct group removed successfully.")
-                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ onCleaned() }, 200)
-                    }
-                    override fun onFailure(reason: Int) {
-                        Log.w(TAG, "No previous group or remove failed (code $reason). Proceeding.")
-                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ onCleaned() }, 200)
-                    }
-                })
-                return
+                val active = previous?.let {
+                    withTimeoutOrNull(2_000) { awaitOwnerGroup(manager, channel, it.ssid, it.password) }
+                } ?: createOwnerGroup(manager, channel)
+                if (active == null) {
+                    removeGroup(manager, channel)
+                    _hotspotState.value = HotspotState.Error("The phone could not start Wi-Fi Direct")
+                } else {
+                    _hotspotState.value = active
+                    onSuccess?.invoke(active.ssid, active.password, active.ipAddress)
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Error during forceStopPreviousDirectGroup: ${e.message}")
+                Log.w(TAG, "Wi-Fi Direct setup failed", e)
+                _hotspotState.value = HotspotState.Error("Wi-Fi Direct setup failed")
             }
-        }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ onCleaned() }, 200)
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun start5GHzP2pGroup(onSuccess: ((ssid: String, password: String, gateway: String) -> Unit)? = null) {
-        val mgr = p2pManager ?: run {
-            _hotspotState.value = HotspotState.Error("Wi-Fi P2P Hardware not available")
-            return
-        }
-        if (p2pChannel == null) {
-            try {
-                p2pChannel = mgr.initialize(context.applicationContext, context.mainLooper, null)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to initialize WifiP2pManager: ${e.message}")
-            }
-        }
-        val channel = p2pChannel ?: run {
-            _hotspotState.value = HotspotState.Error("Wi-Fi P2P Channel initialization failed")
-            return
-        }
-
-        if (com.sharedash.app.storage.SettingsManager.getInstance(context).prefer5GHz) {
-            create5GHzP2pGroupActual(mgr, channel, false, onSuccess)
-        } else {
-            createAutoP2pGroup(mgr, channel, onSuccess)
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun create5GHzP2pGroupActual(
-        mgr: WifiP2pManager,
-        channel: WifiP2pManager.Channel,
-        isRetry: Boolean = false,
-        onSuccess: ((ssid: String, password: String, gateway: String) -> Unit)?
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                val suffix = (1000..9999).random()
-                val ssidName = "DIRECT-SD-$suffix"
-                val passphrase = generateRandomPassphrase(10)
-
-                val configBuilder = WifiP2pConfig.Builder()
-                    .setNetworkName(ssidName)
-                    .setPassphrase(passphrase)
-                    .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ)
-
-                val config = configBuilder.build()
-
-                mgr.createGroup(channel, config, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        isP2pGroupActive = true
-                        mgr.requestGroupInfo(channel) { group: WifiP2pGroup? ->
-                            val actualSsid = group?.networkName?.takeIf { it.isNotBlank() } ?: ssidName
-                            val actualPass = group?.passphrase?.takeIf { it.isNotBlank() } ?: passphrase
-                            val gatewayIp = getHotspotGatewayIp()
-                            Log.i(TAG, "5GHz Wi-Fi Direct Group CREATED! SSID='$actualSsid', Gateway=$gatewayIp")
-                            _hotspotState.value = HotspotState.Active(
-                                ssid = actualSsid,
-                                password = actualPass,
-                                ipAddress = gatewayIp,
-                                band = "5 GHz Direct (Wi-Fi 6 P2P)"
-                            )
-                            onSuccess?.invoke(actualSsid, actualPass, gatewayIp)
-                        }
+    private suspend fun createOwnerGroup(manager: WifiP2pManager, channel: WifiP2pManager.Channel): HotspotState.Active? {
+        val prefer5GHz = com.sharedash.app.storage.SettingsManager.getInstance(context).prefer5GHz
+        val bands = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && prefer5GHz) {
+            listOf(true, true, false)
+        } else listOf(false)
+        for (use5GHz in bands) {
+            removeGroup(manager, channel)
+            val ssid = "DIRECT-SD-${(1000..9999).random()}"
+            val password = generateRandomPassphrase(10)
+            val configurable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            val accepted = try {
+                withTimeoutOrNull(3_000) {
+                    performAction { listener ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val builder = WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(password)
+                            if (use5GHz) builder.setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ)
+                            manager.createGroup(channel, builder.build(), listener)
+                        } else manager.createGroup(channel, listener)
                     }
-
-                    override fun onFailure(reason: Int) {
-                        Log.w(TAG, "5GHz Wi-Fi Direct createGroup failed (code $reason, isRetry=$isRetry).")
-                        if (!isRetry) {
-                            Log.i(TAG, "Forcing Wi-Fi Direct teardown and retrying 5GHz createGroup...")
-                            mgr.cancelConnect(channel, null)
-                            mgr.removeGroup(channel, null)
-                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                create5GHzP2pGroupActual(mgr, channel, true, onSuccess)
-                            }, 350)
-                        } else {
-                            Log.w(TAG, "5GHz retry failed, falling back to Auto-Band P2P...")
-                            createAutoP2pGroup(mgr, channel, onSuccess)
-                        }
-                    }
-                })
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "Exception creating 5GHz P2P group: ${e.message}. Retrying with Auto-Band P2P...")
-                createAutoP2pGroup(mgr, channel, onSuccess)
-                return
+                } == true
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Wi-Fi Direct configuration rejected", e)
+                false
             }
+            if (!accepted) continue
+            val active = withTimeoutOrNull(12_000) {
+                awaitOwnerGroup(manager, channel, ssid.takeIf { configurable }, password.takeIf { configurable })
+            }
+            if (active != null) return active
         }
-        createAutoP2pGroup(mgr, channel, onSuccess)
+        return null
     }
 
     @SuppressLint("MissingPermission")
-    private fun createAutoP2pGroup(
-        mgr: WifiP2pManager,
-        channel: WifiP2pManager.Channel,
-        onSuccess: ((ssid: String, password: String, gateway: String) -> Unit)?
-    ) {
-        try {
-            val suffix = (1000..9999).random()
-            val ssidName = "DIRECT-SD-$suffix"
-            val passphrase = generateRandomPassphrase(10)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val config = WifiP2pConfig.Builder()
-                    .setNetworkName(ssidName)
-                    .setPassphrase(passphrase)
-                    .build()
-
-                mgr.createGroup(channel, config, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        isP2pGroupActive = true
-                        mgr.requestGroupInfo(channel) { group: WifiP2pGroup? ->
-                            val actualSsid = group?.networkName?.takeIf { it.isNotBlank() } ?: ssidName
-                            val actualPass = group?.passphrase?.takeIf { it.isNotBlank() } ?: passphrase
-                            val gatewayIp = getHotspotGatewayIp()
-                            Log.i(TAG, "Wi-Fi Direct Group CREATED! SSID='$actualSsid', Gateway=$gatewayIp")
-                            _hotspotState.value = HotspotState.Active(
-                                ssid = actualSsid,
-                                password = actualPass,
-                                ipAddress = gatewayIp,
-                                band = "Wi-Fi Direct P2P"
-                            )
-                            onSuccess?.invoke(actualSsid, actualPass, gatewayIp)
-                        }
-                    }
-
-                    override fun onFailure(reason: Int) {
-                        Log.e(TAG, "Wi-Fi Direct createGroup failed (code $reason)")
-                        _hotspotState.value = HotspotState.Error("Wi-Fi Direct unavailable (code $reason)")
-                    }
-                })
-            } else {
-                mgr.createGroup(channel, object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        isP2pGroupActive = true
-                        mgr.requestGroupInfo(channel) { group: WifiP2pGroup? ->
-                            val actualSsid = group?.networkName ?: "DIRECT-SD"
-                            val actualPass = group?.passphrase ?: ""
-                            val gatewayIp = getHotspotGatewayIp()
-                            _hotspotState.value = HotspotState.Active(
-                                ssid = actualSsid,
-                                password = actualPass,
-                                ipAddress = gatewayIp,
-                                band = "Wi-Fi Direct P2P"
-                            )
-                            onSuccess?.invoke(actualSsid, actualPass, gatewayIp)
-                        }
-                    }
-
-                    override fun onFailure(reason: Int) {
-                        Log.e(TAG, "Legacy Wi-Fi Direct createGroup failed (code $reason)")
-                        _hotspotState.value = HotspotState.Error("Wi-Fi Direct failed (code $reason)")
-                    }
-                })
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error starting Auto P2P: ${e.message}")
-            _hotspotState.value = HotspotState.Error("P2P error: ${e.message}")
-        }
+    private suspend fun removeGroup(manager: WifiP2pManager, channel: WifiP2pManager.Channel) {
+        manager.cancelConnect(channel, null)
+        withTimeoutOrNull(2_000) { performAction { manager.removeGroup(channel, it) } }
     }
 
-    /**
-     * Dynamically detect the gateway IP of the active Wi-Fi AP interface (strictly wireless).
-     */
-    fun getHotspotGatewayIp(): String {
-        try {
-            val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return "192.168.43.1"
-            val ifaceList = interfaces.toList()
-            // 1. Look specifically for wireless AP / SoftAP / P2P interfaces (exclude USB/RNDIS)
-            for (iface in ifaceList) {
-                val name = iface.name.lowercase()
-                val isUsb = name.contains("rndis") || name.contains("tether") || name.contains("usb") || name.contains("rmnet")
-                val isWirelessAp = (name.contains("p2p") || name.contains("ap") || name.contains("wlan1") || name.contains("swlan") || name.contains("softap")) && !isUsb
-                if (isWirelessAp) {
-                    for (addr in iface.inetAddresses) {
-                        if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
-                            val host = addr.hostAddress
-                            if (host != null && !host.startsWith("127.") && !host.startsWith("10.100.")) {
-                                return host
-                            }
-                        }
+    private suspend fun performAction(action: (WifiP2pManager.ActionListener) -> Unit): Boolean =
+        suspendCancellableCoroutine { result ->
+            action(object : WifiP2pManager.ActionListener {
+                override fun onSuccess() = result.resume(true)
+                override fun onFailure(reason: Int) = result.resume(false)
+            })
+        }
+
+    // createGroup's success callback only acknowledges the request. Wait for the
+    // matching owner group and its assigned address before advertising credentials.
+    @SuppressLint("MissingPermission")
+    private suspend fun awaitOwnerGroup(manager: WifiP2pManager, channel: WifiP2pManager.Channel,
+                                        expectedSsid: String?, configuredPassword: String?): HotspotState.Active {
+        while (true) {
+            val group = suspendCancellableCoroutine<WifiP2pGroup?> { result ->
+                manager.requestGroupInfo(channel) { result.resume(it) }
+            }
+            if (group != null && group.isGroupOwner && !group.networkName.isNullOrBlank() &&
+                (expectedSsid == null || group.networkName == expectedSsid)) {
+                val info = suspendCancellableCoroutine<WifiP2pInfo?> { result ->
+                    manager.requestConnectionInfo(channel) { result.resume(it) }
+                }
+                // Android can redact groupOwnerAddress on the owner itself. The group's
+                // interface identifies the right address even with USB and station Wi-Fi up.
+                val address = group.`interface`?.let { name ->
+                    runCatching {
+                        java.net.NetworkInterface.getByName(name)?.inetAddresses?.asSequence()
+                            ?.filterIsInstance<java.net.Inet4Address>()
+                            ?.firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isLinkLocalAddress }
+                    }.getOrNull()
+                } ?: (info?.groupOwnerAddress as? java.net.Inet4Address)
+                val password = group.passphrase?.takeIf { it.isNotBlank() } ?: configuredPassword
+                if (info?.groupFormed == true && info.isGroupOwner && address != null &&
+                    !address.isAnyLocalAddress && !address.isLoopbackAddress && !password.isNullOrBlank()) {
+                    val frequency = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) group.frequency else 0
+                    val band = when (frequency) {
+                        in 2400..2500 -> "2.4 GHz"
+                        in 4900..5924 -> "5 GHz"
+                        in 5925..7125 -> "6 GHz"
+                        else -> "Wi-Fi Direct"
                     }
+                    return HotspotState.Active(group.networkName, password, address.hostAddress!!, band)
                 }
             }
-
-            // 2. Check for standard wireless subnet IP patterns (192.168.43.x, 192.168.49.x, 172.20.10.x)
-            for (iface in ifaceList) {
-                val name = iface.name.lowercase()
-                if (iface.isLoopback || !iface.isUp || name.contains("rndis") || name.contains("tether") || name.contains("usb")) continue
-                for (addr in iface.inetAddresses) {
-                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
-                        val host = addr.hostAddress
-                        if (host != null && (host.startsWith("192.168.43.") || host.startsWith("192.168.49.") || host.startsWith("172.20.10."))) {
-                            return host
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-        return if (isP2pGroupActive) "192.168.49.1" else "192.168.43.1"
-    }
-
-    private fun extractCredentials(reservation: WifiManager.LocalOnlyHotspotReservation?): Pair<String, String> {
-        if (reservation == null) return Pair("ShareDash-5G-Hotspot", "")
-
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val softApConfig = reservation.softApConfiguration
-                if (softApConfig != null) {
-                    val s = softApConfig.ssid ?: "ShareDash-5G"
-                    val p = softApConfig.passphrase ?: ""
-                    return Pair(s.replace("\"", ""), p.replace("\"", ""))
-                }
-            }
-        } catch (_: Throwable) {}
-
-        try {
-            @Suppress("DEPRECATION")
-            val wifiConfig = reservation.wifiConfiguration
-            if (wifiConfig != null) {
-                val s = wifiConfig.SSID ?: "ShareDash-5G"
-                val p = wifiConfig.preSharedKey ?: ""
-                return Pair(s.replace("\"", ""), p.replace("\"", ""))
-            }
-        } catch (_: Throwable) {}
-
-        return Pair("ShareDash-5G-Hotspot", "")
+            delay(350)
+        }
     }
 
     private fun generateRandomPassphrase(length: Int = 10): String {
@@ -409,17 +255,15 @@ class HotspotManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun stopHotspot() {
-        try {
-            if (isP2pGroupActive && p2pManager != null && p2pChannel != null) {
-                p2pManager.removeGroup(p2pChannel, null)
-                isP2pGroupActive = false
+        setupJob?.cancel()
+        val wasHosting = _hotspotState.value != HotspotState.Idle
+        _hotspotState.value = HotspotState.Idle
+        if (wasHosting) {
+            try {
+                p2pChannel?.let { p2pManager?.removeGroup(it, null) }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not remove Wi-Fi Direct group", e)
             }
-            hotspotReservation?.close()
-            hotspotReservation = null
-            _hotspotState.value = HotspotState.Idle
-            Log.i(TAG, "Hotspot / Wi-Fi Direct closed successfully")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error closing hotspot: ${e.message}")
         }
     }
 

@@ -449,7 +449,7 @@
           <span class="section-label">Benchmarks</span>
           <h2 class="section-title">Hardware-verified performance</h2>
           <p class="section-desc">
-            Tested on real hardware: transferring a 2.80 GB 1080p video file between Windows 11 and Android.
+            Windows and Android transfer results. The video runs used a 2.80 GB file.
           </p>
         </div>
 
@@ -466,6 +466,20 @@
                 </tr>
               </thead>
               <tbody>
+                <tr>
+                  <td><strong>PC → phone</strong><div class="td-sub">data1.dd · 2,137.52 MiB</div></td>
+                  <td>USB + Wi-Fi<div class="td-sub">USB 30.6 MiB/s (30.6% of bytes)<br>Wi-Fi 69.4 MiB/s (69.4%)</div></td>
+                  <td class="td-mono">21.37 s</td>
+                  <td class="td-mono"><strong>100.0 MiB/s</strong></td>
+                  <td>CRC32 per chunk<div class="td-sub">536 chunks · 4.0 MiB average · no sender errors</div></td>
+                </tr>
+                <tr>
+                  <td><strong>PC → Samsung SM-A566E</strong><div class="td-sub">1,024 MiB · GUI debug build</div></td>
+                  <td>USB + Wi-Fi Direct<div class="td-sub">USB 398 MiB · Wi-Fi 626 MiB</div></td>
+                  <td class="td-mono">12.79 s</td>
+                  <td class="td-mono">80.05 MiB/s</td>
+                  <td>258 chunks acknowledged<div class="td-sub">CRC32 per chunk · zero retries</div></td>
+                </tr>
                 <tr class="row--highlight">
                   <td>
                     <strong>Multipath Aggregation</strong>

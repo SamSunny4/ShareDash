@@ -8,6 +8,7 @@ import com.sharedash.app.discovery.UdpDiscoveryManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -28,13 +29,19 @@ import java.net.Socket
 class AndroidHttpServer(
     private val context: Context,
     private val port: Int = 54321,
-    private val onIncomingPairRequest: (initiatorId: String, initiatorName: String, initiatorIp: String, pin: String, appVersion: String) -> Unit = { _, _, _, _, _ -> },
+    private val onIncomingPairRequest: (id: String, name: String, ip: String, port: Int, version: String) -> Unit = { _, _, _, _, _ -> },
     private val onPairAccepted: (targetId: String, targetName: String) -> Unit = { _, _ -> },
     private val onPairConfirmed: () -> Unit = {},
     private val onFileReceived: (fileName: String, totalBytes: Long) -> Unit = { _, _ -> }
 ) {
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
+    // A desktop may verify Direct after USB pairing. Remember the DHCP address that
+    // actually reached this phone. The sender must still check its peer ID on that link.
+    private val returnPaths = object : LinkedHashMap<String, Pair<String, Int>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, Int>>?) = size > 16
+    }
+    fun desktopReturnPath(id: String): Pair<String, Int>? = synchronized(returnPaths) { returnPaths[id] }
 
     val deviceId = com.sharedash.app.DeviceIdentity.id
     val deviceName get() = com.sharedash.app.storage.SettingsManager.getInstance(context).deviceName
@@ -52,7 +59,7 @@ class AndroidHttpServer(
         val totalBytesStreamed: java.util.concurrent.atomic.AtomicLong = java.util.concurrent.atomic.AtomicLong(0L),
         var usbBytes: Long = 0,
         var linksKnown: Boolean = true,
-        val chunkLocks: Array<Any> = Array(16) { Any() }
+        val chunkLocks: java.util.concurrent.ConcurrentHashMap<Int, Any> = java.util.concurrent.ConcurrentHashMap()
     )
 
     private val activeChunkTransfers = java.util.concurrent.ConcurrentHashMap<String, ActiveChunkTransfer>()
@@ -154,26 +161,41 @@ class AndroidHttpServer(
     fun start(scope: CoroutineScope) {
         if (serverJob != null && serverJob?.isActive == true) return
 
+        val listener = ServerSocket()
+        serverSocket = listener
         serverJob = scope.launch(Dispatchers.IO) {
             try {
-                serverSocket = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress("0.0.0.0", port))
+                listener.reuseAddress = true
+                val endpoint = InetSocketAddress("0.0.0.0", port)
+                // An activity recreated during an update can briefly overlap its predecessor.
+                var retryDelay = 100L
+                while (isActive) {
+                    try {
+                        listener.bind(endpoint)
+                        break
+                    } catch (busy: java.net.BindException) {
+                        if (retryDelay == 100L) Log.i(TAG, "Waiting for previous listener on port $port")
+                        delay(retryDelay)
+                        retryDelay = (retryDelay * 2).coerceAtMost(2000L)
+                    }
                 }
+                if (!isActive) return@launch
                 Log.i(TAG, "AndroidHttpServer listening on 0.0.0.0:$port")
 
                 while (isActive) {
                     try {
-                        val clientSocket = serverSocket?.accept() ?: break
+                        val clientSocket = listener.accept()
                         launch(Dispatchers.IO) {
                             handleClientConnection(clientSocket)
                         }
                     } catch (e: Exception) {
-                        if (!isActive) break
+                        if (!isActive || listener.isClosed) break
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Server socket error on port $port: ${e.message}")
+                if (isActive) Log.e(TAG, "Server socket error on port $port: ${e.message}")
+            } finally {
+                listener.close()
             }
         }
     }
@@ -189,6 +211,7 @@ class AndroidHttpServer(
 
             val input = BufferedInputStream(socket.getInputStream(), 1024 * 1024)
             val output = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
+            val chunkBuffer by lazy(LazyThreadSafetyMode.NONE) { ByteArray(256 * 1024) }
 
             while (true) {
                 // Read HTTP request line
@@ -219,7 +242,15 @@ class AndroidHttpServer(
                 when {
                     // 1. Peer Discovery Probe: GET /api/v1/info
                     method == "GET" && path == "/api/v1/info" -> {
+                        val id = headers["x-sharedash-device-id"]
+                        val peerPort = headers["x-sharedash-server-port"]?.toIntOrNull()
+                        val address = socket.inetAddress.hostAddress
+                        if (!id.isNullOrBlank() && id.length <= 128 && peerPort != null && peerPort in 1..65535 &&
+                            address != null && !socket.inetAddress.isLoopbackAddress) {
+                            synchronized(returnPaths) { returnPaths[id] = address to peerPort }
+                        }
                         val info = JSONObject().apply {
+                            put("chunk_encodings", JSONArray().put("deflate"))
                             put("device_id", deviceId)
                             put("device_name", deviceName)
                             put("os_name", "Android " + Build.VERSION.RELEASE)
@@ -239,14 +270,9 @@ class AndroidHttpServer(
 
                         val initiatorId = json.optString("initiator_device_id", "unknown")
                         val initiatorName = json.optString("initiator_name", "Remote Device")
-                        var initiatorIp = json.optString("initiator_ip", "")
-                        val remoteIp = socket.inetAddress.hostAddress
-                        if (initiatorId.startsWith("android-") && remoteIp != null && !socket.inetAddress.isLoopbackAddress) {
-                            initiatorIp = remoteIp
-                        } else if (initiatorIp.isBlank() || initiatorIp == "127.0.0.1") {
-                            initiatorIp = socket.inetAddress.hostAddress ?: "127.0.0.1"
-                        }
-                        val pin = json.optString("pin_code", "000000")
+                        val initiatorIp = socket.inetAddress.hostAddress ?: continue
+                        val initiatorPort = if (socket.inetAddress.isLoopbackAddress) 54325
+                            else json.optInt("initiator_port", 54321).takeIf { it in 1..65535 } ?: 54321
                         val appVer = json.optString("app_version", "0.1.0")
 
                         if (!UdpDiscoveryManager.isVersionCompatible(appVer)) {
@@ -259,11 +285,12 @@ class AndroidHttpServer(
                         } else {
                             pendingPairRequest = json.apply {
                                 put("initiator_ip", initiatorIp)
+                                put("initiator_port", initiatorPort)
                                 put("status", "PENDING")
                                 put("timestamp_ms", System.currentTimeMillis())
                             }
 
-                            onIncomingPairRequest(initiatorId, initiatorName, initiatorIp, pin, appVer)
+                            onIncomingPairRequest(initiatorId, initiatorName, initiatorIp, initiatorPort, appVer)
 
                             val resp = JSONObject().apply {
                                 put("success", true)
@@ -328,9 +355,23 @@ class AndroidHttpServer(
 
                     // 6. Adaptive Out-of-Order Chunk Receiver: POST /api/v1/transfers/chunk
                     method == "POST" && (path.startsWith("/api/v1/transfers/chunk") || headers.containsKey("x-chunk-id")) -> {
-                        socket.soTimeout = 0
+                        // Release the chunk lock if this link goes silent so the other
+                        // link can finish its retry. Each successful read resets the timeout.
+                        socket.soTimeout = 5000
                         try {
-                            handleIncomingChunkUpload(input, headers, contentLength, output, isKeepAlive)
+                            handleIncomingChunkUpload(input, headers, contentLength, output, chunkBuffer, isKeepAlive)
+                        } catch (error: java.util.zip.DataFormatException) {
+                            sendJsonResponse(output, 400, JSONObject().put("error", "INVALID_CHUNK_ENCODING"), false)
+                            break
+                        } catch (error: SecurityException) {
+                            Log.w(TAG, "Download permission denied", error)
+                            sendJsonResponse(output, 403, JSONObject().put("error", "Cannot write to Downloads/ShareDash"), false)
+                            break
+                        } catch (error: java.io.IOException) {
+                            if (error is java.net.SocketTimeoutException || error is java.net.SocketException || error is java.io.EOFException) throw error
+                            Log.w(TAG, "Could not save incoming chunk", error)
+                            sendJsonResponse(output, 500, JSONObject().put("error", error.message?.take(160) ?: "File write failed"), false)
+                            break
                         } finally {
                             socket.soTimeout = 30000
                         }
@@ -429,7 +470,7 @@ class AndroidHttpServer(
                     method == "POST" && path == "/api/v1/hotspot/start" -> {
                         if (onStartHotspotRequest != null) {
                             val latch = java.util.concurrent.CountDownLatch(1)
-                            var status = "usb_only"
+                            var status = "timeout"
                             var resultSsid = ""
                             var resultPass = ""
                             var resultGw = "192.168.49.1"
@@ -444,7 +485,11 @@ class AndroidHttpServer(
                                 val completed = latch.await(92, java.util.concurrent.TimeUnit.SECONDS)
                                 val resp = JSONObject().apply {
                                     put("success", completed && resultSsid.isNotBlank())
-                                    put("status", status)
+                                    put("device_id", deviceId)
+                                    // Older desktop clients keep USB on a timeout. The GUI offers a retry.
+                                    val timedOut = !completed || status == "timeout"
+                                    put("status", if (timedOut) "usb_only" else status)
+                                    if (timedOut) put("timed_out", true)
                                     put("ssid", resultSsid)
                                     put("password", resultPass)
                                     put("gateway", resultGw)
@@ -490,7 +535,7 @@ class AndroidHttpServer(
                 if (!isKeepAlive) break
             }
         } catch (_: java.net.SocketTimeoutException) {
-            // Normal keep-alive timeout idle close
+            // An idle keep-alive connection or interrupted chunk timed out.
         } catch (e: Exception) {
             Log.d(TAG, "Client socket handled: ${e.message}")
         } finally {
@@ -506,6 +551,7 @@ class AndroidHttpServer(
         headers: Map<String, String>,
         contentLength: Int,
         output: BufferedOutputStream,
+        buffer: ByteArray,
         isKeepAlive: Boolean = true
     ) {
         val downloadDir = File(
@@ -524,8 +570,19 @@ class AndroidHttpServer(
         val fileName = sanitizeFileName(encodedName?.let { java.net.URLDecoder.decode(it, "UTF-8") }
             ?: headers["x-file-name"] ?: "received_file.bin")
         val sessionKey = "$transferId/$fileName"
+        val encoding = headers["content-encoding"]?.lowercase() ?: "identity"
+        val logicalLength = when (encoding) {
+            "identity" -> contentLength
+            "deflate" -> {
+                val original = headers["x-chunk-length"]?.toIntOrNull() ?: 0
+                if (original !in 1..MAX_DEFLATE_CHUNK || contentLength !in 1..original || expectedCrc32.length != 8)
+                    throw java.util.zip.DataFormatException("Invalid compressed chunk metadata")
+                original
+            }
+            else -> throw java.util.zip.DataFormatException("Unsupported chunk encoding")
+        }
         if (contentLength < 0 || chunkId !in 0 until totalChunks || chunkOffset < 0 ||
-            chunkOffset > fileSize || contentLength > fileSize - chunkOffset) {
+            chunkOffset > fileSize || logicalLength > fileSize - chunkOffset) {
             sendJsonResponse(output, 400, JSONObject().put("error", "Invalid chunk bounds"), false)
             return
         }
@@ -547,7 +604,6 @@ class AndroidHttpServer(
                 ActiveChunkTransfer(transferId, target.name, fileSize, totalChunks, target, raf)
             }
         }
-        val buffer = ByteArray(minOf(contentLength.coerceAtLeast(1), 256 * 1024))
         fun readBody(write: (Int) -> Unit) {
             var remaining = contentLength
             while (remaining > 0) {
@@ -568,27 +624,36 @@ class AndroidHttpServer(
             sendJsonResponse(output, 400, JSONObject().put("error", "Inconsistent file metadata"), false)
             return
         }
-        // Independent USB and Wi-Fi chunks stream concurrently. Only a retry of the same
-        // chunk (or a colliding lock stripe) waits for the previous writer.
-        synchronized(session.chunkLocks[chunkId % session.chunkLocks.size]) {
+        // Only concurrent attempts at the same file offset need to wait for each other.
+        val guard = session.chunkLocks.computeIfAbsent(chunkId) { Any() }
+        synchronized(guard) {
             if (chunkId in session.receivedChunks) {
+                session.chunkLocks.remove(chunkId, guard)
                 readBody { }
                 acknowledge(session.receivedChunks.size)
                 return
             }
             val crc = java.util.zip.CRC32()
+            val bytes = java.nio.ByteBuffer.wrap(buffer)
             var position = chunkOffset
-            readBody { count ->
+            fun writeBytes(count: Int) {
                 crc.update(buffer, 0, count)
-                val bytes = java.nio.ByteBuffer.wrap(buffer, 0, count)
-                while (bytes.hasRemaining()) position += session.channel.write(bytes, position)
+                bytes.position(0)
+                bytes.limit(count)
+                while (bytes.hasRemaining()) {
+                    val n = session.channel.write(bytes, position)
+                    if (n <= 0) throw java.io.IOException("Could not write chunk")
+                    position += n
+                }
             }
+            if (encoding == "deflate") inflateChunk(input, contentLength, logicalLength, buffer, ::writeBytes)
+            else readBody(::writeBytes)
             if (expectedCrc32.isNotEmpty() && "%08x".format(crc.value) != expectedCrc32) {
                 sendJsonResponse(output, 400, JSONObject().put("error", "CORRUPT_CHUNK"), isKeepAlive)
                 return
             }
             val count = synchronized(session) {
-                val written = session.totalBytesStreamed.get() + contentLength
+                val written = session.totalBytesStreamed.get() + logicalLength
                 val count = session.receivedChunks.size + 1
                 if (count == totalChunks && written != fileSize) {
                     sendJsonResponse(output, 400, JSONObject().put("error", "Incomplete file"), isKeepAlive)
@@ -602,7 +667,7 @@ class AndroidHttpServer(
                 session.totalBytesStreamed.set(written)
                 val elapsedMs = (System.currentTimeMillis() - session.startTime).coerceAtLeast(1)
                 when (headers["x-transport-kind"]?.uppercase()) {
-                    "USB" -> session.usbBytes += contentLength
+                    "USB" -> session.usbBytes += logicalLength
                     "WIFI" -> Unit
                     else -> session.linksKnown = false
                 }
@@ -618,6 +683,7 @@ class AndroidHttpServer(
                 }
                 count
             }
+            session.chunkLocks.remove(chunkId, guard)
             acknowledge(count)
         }
     }
@@ -897,8 +963,8 @@ class AndroidHttpServer(
 
     fun stop() {
         serverJob?.cancel()
-        cancelActiveTransfers()
         try { serverSocket?.close() } catch (_: Exception) {}
+        cancelActiveTransfers()
     }
 
     private fun sanitizeFileName(name: String): String {

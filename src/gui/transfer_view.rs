@@ -24,6 +24,9 @@ pub struct TransferViewState {
     pub wifi_target_ip: String,
     pub wifi_target_port: u16,
     pub wifi_ready: bool,
+    pub wifi_network: Option<String>,
+    pub direct_candidate: Option<String>,
+    pub pairing_direct: bool,
     pub selected_path: Option<PathBuf>,
     pub selected_file_name: String,
     pub selected_file_size: u64,
@@ -44,7 +47,10 @@ impl Default for TransferViewState {
             usb_ready: false,
             wifi_target_ip: "192.168.137.1".into(),
             wifi_target_port: 54321,
-            wifi_ready: true,
+            wifi_ready: false,
+            wifi_network: None,
+            direct_candidate: None,
+            pairing_direct: false,
             selected_path: None,
             selected_file_name: String::new(),
             selected_file_size: 0,
@@ -60,6 +66,7 @@ impl Default for TransferViewState {
 
 pub fn render_transfer_view(
     state: &TransferViewState,
+    on_connect_direct: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_browse_file: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_browse_folder: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -85,12 +92,16 @@ pub fn render_transfer_view(
     let usb = if state.usb_ready {
         format!("{}:{}", state.usb_target_ip, state.usb_target_port)
     } else {
-        "Not connected".into()
+        "No verified link".into()
     };
     let wifi = if state.wifi_ready {
         format!("{}:{}", state.wifi_target_ip, state.wifi_target_port)
+    } else if let Some(name) = &state.wifi_network {
+        let name = if name.is_empty() { "Wi-Fi" } else { name };
+        if state.direct_candidate.is_some() { format!("{name} · Phone found") }
+        else { format!("{name} · Waiting for phone") }
     } else {
-        "Not connected".into()
+        "Wi-Fi disconnected".into()
     };
     root = root.child(
         div()
@@ -105,6 +116,13 @@ pub fn render_transfer_view(
             )),
     );
 
+    if !state.wifi_ready && state.direct_candidate.is_some() {
+        if state.pairing_direct {
+            root = root.child("Pairing with phone…");
+        } else {
+            root = root.child(action_button("pair-direct-phone", "Connect to phone", true).on_click(on_connect_direct));
+        }
+    }
     if let Some(result) = &state.completed_result {
         return root
             .child(transfer_result_box(result))

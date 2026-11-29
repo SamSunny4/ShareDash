@@ -60,6 +60,15 @@ import com.sharedash.app.model.TransportKind
 import com.sharedash.app.model.TransportStats
 import com.sharedash.app.service.TransferForegroundService
 import com.sharedash.app.transport.AndroidTransportManager
+import com.sharedash.app.transport.TransferLink
+import com.sharedash.app.transport.PeerProbe
+import com.sharedash.app.transport.PostResult
+import com.sharedash.app.transport.TransportEndpoint
+import com.sharedash.app.transport.postChunkDetailed
+import com.sharedash.app.transport.probeEndpoint
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
 import com.sharedash.app.ui.components.BottomPillBar
 import com.sharedash.app.ui.components.NavTab
 import com.sharedash.app.ui.screens.HomeScreen
@@ -93,21 +102,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.io.InputStream
 import java.util.UUID
 
-data class TransportEndpoint(
-    val ip: String,
-    val port: Int,
-    val name: String,
-    val kind: TransportKind,
-    val deviceId: String,
-    val deviceName: String,
-    val osName: String
-)
-
-private enum class PostResult {
-    SUCCESS,
-    NOT_FOUND,
-    RETRY
-}
 
 object DeviceIdentity {
     val id = "android-" + Build.MODEL.replace(" ", "-") + "-" + UUID.randomUUID().toString().take(4)
@@ -267,7 +261,7 @@ class MainActivity : ComponentActivity() {
         return fileUris
     }
 
-    private var onIncomingPairCallback: ((initiatorId: String, initiatorName: String, initiatorIp: String, pin: String, appVer: String) -> Unit)? = null
+    private var onIncomingPairCallback: ((id: String, name: String, ip: String, port: Int, version: String) -> Unit)? = null
     private var onPairAcceptedCallback: ((targetId: String, targetName: String) -> Unit)? = null
     private var onPairConfirmedCallback: (() -> Unit)? = null
     private var onUsbConnectedCallback: (() -> Unit)? = null
@@ -285,7 +279,7 @@ class MainActivity : ComponentActivity() {
             directHostIp = { (hotspotManager.hotspotState.value as? HotspotState.Active)?.ipAddress },
             onDirectHost = { ip ->
                 val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                val network = currentWifi()
+                val network = currentStationWifi()
                 if (network != null && cm.getLinkProperties(network)?.routes.orEmpty().any { it.gateway?.hostAddress == ip }) {
                     directClientWifi = network
                 }
@@ -298,14 +292,19 @@ class MainActivity : ComponentActivity() {
         httpServer = com.sharedash.app.server.AndroidHttpServer(
             context = this,
             port = 54321,
-            onIncomingPairRequest = { id, name, ip, pin, ver -> onIncomingPairCallback?.invoke(id, name, ip, pin, ver) },
+            onIncomingPairRequest = { id, name, ip, port, ver -> onIncomingPairCallback?.invoke(id, name, ip, port, ver) },
             onPairAccepted = { id, name -> onPairAcceptedCallback?.invoke(id, name) },
             onPairConfirmed = { onPairConfirmedCallback?.invoke() },
             onFileReceived = { fileName, bytes -> onFileReceivedCallback?.invoke(fileName, bytes) }
         )
         httpServer?.directHostIp = { (hotspotManager.hotspotState.value as? HotspotState.Active)?.ipAddress }
         httpServer?.isAllowedInterface = { local ->
-            local.isLoopbackAddress || externalWifiRoutes().none { it.matches(local) }
+            val owner = hotspotManager.hotspotState.value as? HotspotState.Active
+            local.isLoopbackAddress || owner?.ipAddress == local.hostAddress ||
+                externalWifiNetwork()?.let { network ->
+                    val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                    cm.getLinkProperties(network)?.linkAddresses.orEmpty().none { it.address == local }
+                } != false
         }
         var lastNotificationTimeMs = 0L
         httpServer?.onTransferProgress = { fileName, bytesRecv, totalBytes, speedMbps, usbBytes ->
@@ -326,17 +325,18 @@ class MainActivity : ComponentActivity() {
         httpServer?.onStartHotspotRequest = { callback ->
             lifecycleScope.launch(Dispatchers.Main) {
                 try {
+                    val choice = wirelessDecision?.takeIf { it.isActive }
+                        ?: kotlinx.coroutines.CompletableDeferred<Boolean>().also { wirelessDecision = it }
                     val result = kotlinx.coroutines.withTimeoutOrNull(90_000L) {
-                        val choice = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                        wirelessDecision = choice
                         prepareWireless()
-                        if (!choice.await()) return@withTimeoutOrNull null
+                        if (!choice.await()) return@withTimeoutOrNull HotspotState.Idle
                         hotspotManager.hotspotState.first { it is HotspotState.Active || it is HotspotState.Error }
                     }
                     when (result) {
                         is HotspotState.Active -> callback("hotspot_started", result.ssid, result.password, result.ipAddress)
                         is HotspotState.Error -> callback("failed", "", "", "")
-                        else -> callback("usb_only", "", "", "")
+                        HotspotState.Idle -> callback("usb_only", "", "", "")
+                        else -> callback("timeout", "", "", "")
                     }
                 } catch (e: Exception) {
                     Log.e("MainActivity", "Error in onStartHotspotRequest: ${e.message}")
@@ -420,15 +420,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                onIncomingPairCallback = { initiatorId, initiatorName, initiatorIp, pin, appVer ->
+                onIncomingPairCallback = { initiatorId, initiatorName, initiatorIp, initiatorPort, appVer ->
                     lifecycleScope.launch(Dispatchers.Main) {
                         if (hasActiveTransfer && activeTarget?.deviceId != initiatorId) {
-                            pairingCoordinator.respondToPairRequest(initiatorIp, 54321, false)
+                            pairingCoordinator.respondToPairRequest(initiatorIp, initiatorPort, false)
                             return@launch
                         }
                         httpServer?.activePairedPeerName = initiatorName
                         httpServer?.pendingPairRequest = null
-                        pairingCoordinator.respondToPairRequest(initiatorIp, 54321, true)
 
                         val isInitiatorPc = !initiatorId.startsWith("android-")
                         activeTarget = DiscoveredPeer(
@@ -436,10 +435,11 @@ class MainActivity : ComponentActivity() {
                             friendlyName = initiatorName,
                             osName = if (isInitiatorPc) "Windows" else "Android",
                             ipAddress = initiatorIp,
-                            port = 54321,
+                            port = initiatorPort,
                             appVersion = appVer
                         )
                         Toast.makeText(this@MainActivity, "Connected to $initiatorName", Toast.LENGTH_SHORT).show()
+                        pairingCoordinator.respondToPairRequest(initiatorIp, initiatorPort, true)
                     }
                 }
 
@@ -507,6 +507,9 @@ class MainActivity : ComponentActivity() {
                 fun startSending(peer: DiscoveredPeer, uris: List<Uri>) {
                     if (uris.isEmpty() || activeSendJob?.isActive == true) return
                     pendingFiles = emptyList()
+                    if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                        setIntent(Intent(this@MainActivity, MainActivity::class.java))
+                    }
                     val firstFileName = queryFileName(uris[0]) ?: "file.bin"
                     val totalFiles = uris.size
                     val initialTelem = SchedulerTelemetry(
@@ -536,6 +539,13 @@ class MainActivity : ComponentActivity() {
                     } else {
                         pendingFiles = uris
                         startDiscovery()
+                    }
+                }
+
+                LaunchedEffect(pendingFiles, activeTarget, hasActiveTransfer) {
+                    val recipient = activeTarget
+                    if (recipient != null && pendingFiles.isNotEmpty() && !hasActiveTransfer) {
+                        startSending(recipient, pendingFiles)
                     }
                 }
 
@@ -851,8 +861,8 @@ class MainActivity : ComponentActivity() {
 
 
 
-                    if (pendingFiles.isNotEmpty() && !hasActiveTransfer) {
-                        val peers = (listOfNotNull(activeTarget) + udpPeers).distinctBy { it.deviceId }
+                    if (pendingFiles.isNotEmpty() && activeTarget == null && !hasActiveTransfer) {
+                        val peers = combinedPeers
                         androidx.compose.material3.AlertDialog(
                             onDismissRequest = { pendingFiles = emptyList() },
                             title = { androidx.compose.material3.Text("Choose a recipient") },
@@ -864,8 +874,7 @@ class MainActivity : ComponentActivity() {
                                     items(peers.size) { index ->
                                         val peer = peers[index]
                                         androidx.compose.material3.TextButton(enabled = connectingId == null, onClick = {
-                                            if (peer.deviceId == activeTarget?.deviceId) startSending(peer, pendingFiles)
-                                            else handleDeviceSelect(peer)
+                                            handleDeviceSelect(peer)
                                         }) { androidx.compose.material3.Text(peer.friendlyName + " · " + peer.ipAddress) }
                                     }
                                 }
@@ -887,17 +896,27 @@ class MainActivity : ComponentActivity() {
     private var resumeWirelessSetup = false
     private var wifiDialog: android.app.AlertDialog? = null
 
-    private fun currentWifi(): android.net.Network? {
+    private fun currentStationWifi(): android.net.Network? {
         val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        return cm.allNetworks.firstOrNull {
-            cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        // A phone-hosted Direct group also advertises TRANSPORT_WIFI on some devices.
+        // Only a station association should trigger the router-disconnect prompt.
+        return cm.allNetworks.firstOrNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_WIFI_P2P) &&
+                cm.getLinkProperties(network)?.interfaceName?.startsWith("p2p", ignoreCase = true) != true
         }
     }
 
-    private fun externalWifiRoutes(): List<android.net.RouteInfo> {
-        val network = currentWifi() ?: return emptyList()
+    private fun externalWifiNetwork(): android.net.Network? {
+        val network = currentStationWifi() ?: return null
         val ssid = hotspotManager.getConnectedWifiSsid().orEmpty()
-        if (ssid.startsWith("DIRECT-", true) || ssid.startsWith("ShareDash", true) || network == fallbackWifi || network == directClientWifi) return emptyList()
+        return network.takeUnless { ssid.startsWith("DIRECT-", true) || ssid.startsWith("ShareDash", true) ||
+            it == fallbackWifi || it == directClientWifi }
+    }
+
+    private fun externalWifiRoutes(): List<android.net.RouteInfo> {
+        val network = externalWifiNetwork() ?: return emptyList()
         val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         return cm.getLinkProperties(network)?.routes.orEmpty().filter { !it.isDefaultRoute && (it.gateway == null || it.gateway?.isAnyLocalAddress == true) }
     }
@@ -906,18 +925,20 @@ class MainActivity : ComponentActivity() {
     @Volatile private var fallbackWifi: android.net.Network? = null
 
     private fun openPeerConnection(url: java.net.URL): java.net.HttpURLConnection {
-        val network = fallbackWifi
         val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
         val address = java.net.InetAddress.getByName(url.host)
-        val useFallback = network != null && !address.isLoopbackAddress &&
-            cm.getLinkProperties(network)?.routes.orEmpty().any { !it.isDefaultRoute && it.matches(address) }
-        return (if (useFallback) network!!.openConnection(url) else url.openConnection()) as java.net.HttpURLConnection
+        val network = listOfNotNull(directClientWifi, fallbackWifi).firstOrNull {
+            !address.isLoopbackAddress && cm.getLinkProperties(it)?.routes.orEmpty()
+                .any { route -> !route.isDefaultRoute && route.matches(address) }
+        }
+        return (network?.openConnection(url, java.net.Proxy.NO_PROXY)
+            ?: url.openConnection(java.net.Proxy.NO_PROXY)) as java.net.HttpURLConnection
     }
 
     private fun prepareWireless() {
         if (wifiDialog?.isShowing == true) return
         val wifi = applicationContext.getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager
-        val network = currentWifi()
+        val network = currentStationWifi()
         fun startDirect() {
             hotspotManager.start5GHzHotspot { _, _, _ -> startDiscovery() }
             wirelessDecision?.complete(true)
@@ -946,183 +967,107 @@ class MainActivity : ComponentActivity() {
             .setOnCancelListener { wirelessDecision?.complete(false) }.show()
     }
 
-    private suspend fun resolveMultipathEndpoints(target: DiscoveredPeer): List<TransportEndpoint> = withContext(Dispatchers.IO) {
-        val verified = mutableListOf<TransportEndpoint>()
-        val autoUsbPc = target.deviceId == "usb-pc"
-        val seenIps = mutableSetOf<String>()
+    private data class InterfaceKey(val local: Inet4Address, val prefix: Int, val kind: TransportKind, val network: android.net.Network?)
+    private val linkClients = mutableMapOf<InterfaceKey, TransferLink>()
 
-        val initialCandidates = mutableListOf<Pair<String, Int>>()
-
-        // 1. Known Target IP & Disclosed Candidate IPs from discovery / pairing
-        if (target.ipAddress.isNotEmpty() && target.ipAddress != "127.0.0.1" && target.ipAddress != "0.0.0.0") {
-            initialCandidates.add(target.ipAddress to target.port)
-            initialCandidates.add(target.ipAddress to 54321)
-        }
-        for (cand in target.candidateIps) {
-            if (cand.isNotEmpty() && cand != "127.0.0.1" && cand != "0.0.0.0") {
-                initialCandidates.add(cand to target.port)
-                initialCandidates.add(cand to 54321)
-            }
-        }
-
-        // 2. Direct Wi-Fi Hotspot Gateways
-        initialCandidates.add("192.168.137.1" to 54321) // PC 5GHz Hotspot Gateway
-        initialCandidates.add("192.168.49.1" to 54321)  // Wi-Fi Direct Autonomous Group
-        initialCandidates.add("192.168.43.1" to 54321)  // Phone Hotspot Gateway
-
-        // 3. USB Tethering Subnets (inspect all USB/RNDIS/NCM network interfaces)
-        val (detectedUsbPrefixes, _) = udpManager.getInterfaceSubnetPrefixes()
-        val usbSubnetPrefixes = detectedUsbPrefixes.toMutableSet()
-
-        // Read kernel ARP table for active USB tethering peers
-        try {
-            java.io.File("/proc/net/arp").forEachLine { line ->
-                val tokens = line.split(Regex("\\s+"))
-                if (tokens.size >= 6 && tokens[3] != "00:00:00:00:00:00") {
-                    val arpIp = tokens[0]
-                    val dev = tokens[5].lowercase()
-                    if (dev.contains("rndis") || dev.contains("usb") || dev.contains("ncm") || dev.contains("eth")) {
-                        initialCandidates.add(arpIp to target.port)
-                        initialCandidates.add(arpIp to 54321)
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        for (prefix in usbSubnetPrefixes) {
-            // Android USB Tethering DHCP server assigns PC client IP starting at .2, or .142 on Samsung One UI
-            val offsets = listOf("1", "2", "142", "129", "100", "254", "3", "4")
-            for (off in offsets) {
-                initialCandidates.add("$prefix.$off" to target.port)
-                initialCandidates.add("$prefix.$off" to 54321)
-            }
-        }
-
-        // 4. USB ADB Reverse port 54325 (PC USB fast path)
-        initialCandidates.add("127.0.0.1" to 54325)
-
-        val checkIsUsb: (String, Int) -> Boolean = { candIp, candPort ->
-            (candIp == "127.0.0.1" && candPort == 54325) ||
-                usbSubnetPrefixes.any { candIp.startsWith("$it.") }
-        }
-
-        // Probe all initial candidate endpoints concurrently in parallel (1500ms timeout)
-        val stationRoutes = externalWifiRoutes()
-        fun routeAllowed(ip: String) = runCatching { stationRoutes.none { it.matches(java.net.InetAddress.getByName(ip)) } }.getOrDefault(false)
-        val candidateList = initialCandidates.distinct().filter { (ip, port) ->
-            (port != 54325 || ip == "127.0.0.1") && routeAllowed(ip)
-        }
-        val probeDeferreds = candidateList.map { (ip, port) ->
-            async(Dispatchers.IO) {
-                try {
-                    val probeUrl = java.net.URL("http://$ip:$port/api/v1/info")
-                    val conn = openPeerConnection(probeUrl)
-                    conn.connectTimeout = 1500
-                    conn.readTimeout = 2000
-                    conn.requestMethod = "GET"
-                    val code = conn.responseCode
-                    if (code in 200..299) {
-                        val body = conn.inputStream.bufferedReader().readText()
-                        conn.disconnect()
-                        val json = org.json.JSONObject(body)
-                        val devId = json.optString("device_id", "")
-
-                        // Loopback check: Prevent self-transfer, but allow remote Android phones and PCs!
-                        val os = json.optString("os_name")
-                        if (devId.isBlank() || devId == DeviceIdentity.id ||
-                            (autoUsbPc && (os.startsWith("Android", true) || !checkIsUsb(ip, port))) ||
-                            (!autoUsbPc && devId != target.deviceId)) {
-                            return@async null
-                        }
-
-                        val isUsb = checkIsUsb(ip, port)
-                        val name = if (isUsb) "USB Cable" else "Wi-Fi"
-                        val kind = if (isUsb) TransportKind.USB else TransportKind.LAN
-
-                        val peerLocalIps = mutableListOf<String>()
-                        val jsonIps = json.optJSONArray("local_ips")
-                        if (jsonIps != null) {
-                            for (i in 0 until jsonIps.length()) {
-                                val peerIp = jsonIps.optString(i, "")
-                                if (peerIp.isNotEmpty() && peerIp != "127.0.0.1" && peerIp != "0.0.0.0") {
-                                    peerLocalIps.add(peerIp)
-                                }
-                            }
-                        }
-                        Triple(TransportEndpoint(ip, port, name, kind, devId, json.optString("device_name", target.friendlyName), os), peerLocalIps, ip)
-                    } else {
-                        conn.disconnect()
-                        null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        }
-
-        val initialResults = probeDeferreds.mapNotNull { it.await() }
-        val secondaryCandidateIps = mutableListOf<String>()
-        for ((endpoint, peerIps, ip) in initialResults) {
-            if (seenIps.add(ip)) {
-                verified.add(endpoint)
-                secondaryCandidateIps.addAll(peerIps)
-            }
-        }
-
-        // Secondary parallel probes for additional interface IPs disclosed by peer
-        val secondaryFiltered = secondaryCandidateIps.distinct().filter { !seenIps.contains(it) && routeAllowed(it) }
-        val secondaryDeferreds = secondaryFiltered.map { peerIp ->
-            async(Dispatchers.IO) {
-                try {
-                    val probeUrl = java.net.URL("http://$peerIp:54321/api/v1/info")
-                    val conn = openPeerConnection(probeUrl)
-                    conn.connectTimeout = 1500
-                    conn.readTimeout = 2000
-                    conn.requestMethod = "GET"
-                    val code = conn.responseCode
-                    if (code in 200..299) {
-                        val body = conn.inputStream.bufferedReader().readText()
-                        conn.disconnect()
-                        val json = org.json.JSONObject(body)
-                        val devId = json.optString("device_id", "")
-                        if (devId != verified.firstOrNull()?.deviceId) return@async null
-
-                        val isUsb = checkIsUsb(peerIp, 54321)
-                        val name = if (isUsb) "USB Cable" else "Wi-Fi"
-                        val kind = if (isUsb) TransportKind.USB else TransportKind.LAN
-                        TransportEndpoint(peerIp, 54321, name, kind, devId, json.optString("device_name"), json.optString("os_name"))
-                    } else {
-                        conn.disconnect()
-                        null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        }
-
-        val secondaryResults = secondaryDeferreds.mapNotNull { it.await() }
-        for (ep in secondaryResults) {
-            if (seenIps.add(ep.ip)) {
-                verified.add(ep)
-            }
-        }
-
-        // Prioritize hardware USB NIC (RNDIS / Tethering, e.g. 192.168.42.x, ~35-42 MB/s)
-        // over ADB reverse loopback (127.0.0.1:54325, ~20 MB/s user-space proxy)
-        verified.sortWith(compareBy<TransportEndpoint> {
-            if (!settingsManager.preferUsb && it.kind != TransportKind.USB) -1
-            else if (it.kind == TransportKind.USB && it.ip != "127.0.0.1") 0
-            else if (it.kind == TransportKind.USB) 1
-            else 2
+    @Synchronized
+    private fun transferLinks(): List<TransferLink> {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val owner = (hotspotManager.hotspotState.value as? HotspotState.Active)?.ipAddress
+        val wifiNetworks = listOfNotNull(directClientWifi, fallbackWifi, currentStationWifi()?.takeIf {
+            val ssid = hotspotManager.getConnectedWifiSsid().orEmpty()
+            ssid.startsWith("DIRECT-", true) || ssid.startsWith("ShareDash", true)
         })
-
-        Log.i("MainActivity", "Multipath endpoints resolved: ${verified.map { "${it.name} (${it.ip}:${it.port})" }}")
-        verified
+        val keys = linkedSetOf<InterfaceKey>()
+        val attached = cm.allNetworks.mapNotNull { net -> cm.getLinkProperties(net)?.let { net to it } }
+        for ((net, props) in attached) {
+            for (addr in props.linkAddresses) {
+                val local = addr.address as? Inet4Address ?: continue
+                if (net in wifiNetworks || local.hostAddress == owner) {
+                    keys += InterfaceKey(local, addr.prefixLength, TransportKind.WIFI_DIRECT, net)
+                }
+            }
+        }
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList().orEmpty() }.getOrDefault(emptyList())
+        for (iface in interfaces) {
+            val name = iface.name.lowercase()
+            for (addr in runCatching { iface.interfaceAddresses }.getOrDefault(emptyList())) {
+                val local = addr.address as? Inet4Address ?: continue
+                val kind = when {
+                    local.hostAddress == owner || name.startsWith("p2p") -> TransportKind.WIFI_DIRECT
+                    name.contains("rndis") || name.contains("ncm") || name.contains("usb") ||
+                        name.startsWith("eth") || name.startsWith("geth") -> TransportKind.USB
+                    else -> continue
+                }
+                if (keys.none { it.local == local }) {
+                    keys += InterfaceKey(local, addr.networkPrefixLength.toInt(), kind, null)
+                }
+            }
+        }
+        keys += InterfaceKey(InetAddress.getByName("127.0.0.1") as Inet4Address, 8, TransportKind.USB, null)
+        linkClients.keys.retainAll(keys)
+        return keys.map { key -> linkClients.getOrPut(key) {
+            key.network?.let { TransferLink(key.local, key.prefix, key.kind, it.socketFactory) }
+                ?: TransferLink(key.local, key.prefix, key.kind)
+        } }
     }
 
+
+    private suspend fun resolveMultipathEndpoints(target: DiscoveredPeer, heartbeat: Boolean = false): List<TransportEndpoint> =
+        withContext(Dispatchers.IO) {
+            val autoUsb = target.deviceId == "usb-pc"
+            val links = transferLinks()
+            val localIps = udpManager.getLocalIpAddresses().toSet()
+            val discovered = udpManager.discoveredPeers.value.firstOrNull { it.deviceId == target.deviceId }
+            val probed = mutableSetOf<Triple<TransferLink, String, Int>>()
+            val verified = mutableListOf<PeerProbe>()
+            suspend fun probe(candidates: List<Pair<String, Int>>, expected: String?) {
+                val jobs = candidates.distinct().flatMap { (ip, port) ->
+                    if (ip in localIps || ip.length !in 7..15) return@flatMap emptyList()
+                    val octets = ip.split('.')
+                    if (octets.size != 4 || octets.any { it.length !in 1..3 || it.any { ch -> ch !in '0'..'9' } ||
+                            it.toInt() > 255 }) return@flatMap emptyList()
+                    val addr = InetAddress.getByAddress(ByteArray(4) { octets[it].toInt().toByte() }) as Inet4Address
+                    links.filter { it.accepts(addr, port) && (!autoUsb || it.kind == TransportKind.USB) &&
+                        probed.add(Triple(it, ip, port)) }.map { link ->
+                        async { probeEndpoint(link, ip, port, expected, DeviceIdentity.id) }
+                    }
+                }
+                verified.addAll(jobs.mapNotNull { it.await() })
+            }
+            val known = listOfNotNull(httpServer?.desktopReturnPath(target.deviceId)) + listOfNotNull(target, discovered).flatMap { peer ->
+                (listOf(peer.ipAddress) + peer.candidateIps).map { ip ->
+                    ip to (if (ip == "127.0.0.1") 54325 else peer.port)
+                }
+            }
+            val expected = target.deviceId.takeUnless { autoUsb }
+            probe(known, expected)
+            if ((!heartbeat || verified.isEmpty()) && !autoUsb && verified.map { it.endpoint.kind }.distinct().size < 2) {
+                // The PC discloses its DHCP-assigned Direct address and real HTTP port on either verified link.
+                probe(verified.flatMap { it.advertised }, expected)
+            }
+            if (verified.none { it.endpoint.kind == TransportKind.USB } && (!heartbeat || verified.isEmpty())) {
+                val guesses = links.filter { it.kind == TransportKind.USB && !it.local.isLoopbackAddress }.flatMap { link ->
+                    val subnet = link.local.hostAddress!!.substringBeforeLast('.')
+                    listOf(1, 2, 142, 129, 100, 254, 3, 4).map { "$subnet.$it" to target.port }
+                }
+                probe(listOf("127.0.0.1" to 54325) + guesses, expected)
+                if (!autoUsb && verified.none { it.endpoint.kind != TransportKind.USB }) {
+                    probe(verified.flatMap { it.advertised }, expected)
+                }
+            }
+            verified.map { it.endpoint }.distinctBy { Triple(it.kind, it.ip, it.port) }.sortedBy {
+                when {
+                    !settingsManager.preferUsb && it.kind != TransportKind.USB -> -1
+                    it.kind != TransportKind.USB -> 2
+                    it.ip == "127.0.0.1" -> 1
+                    else -> 0
+                }
+            }
+        }
+
     private suspend fun resolveBestTargetEndpoint(target: DiscoveredPeer): Pair<String, Int>? {
-        val endpoints = resolveMultipathEndpoints(target)
+        val endpoints = resolveMultipathEndpoints(target, heartbeat = true)
         val best = endpoints.firstOrNull()
         return best?.let { it.ip to it.port }
     }
@@ -1173,76 +1118,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun postChunkDetailed(
-        endpoint: TransportEndpoint,
-        transferId: String,
-        fileName: String,
-        fileSize: Long,
-        chunkId: Int,
-        chunkOffset: Long,
-        totalChunks: Int,
-        chunkBytes: ByteArray
-    ): PostResult {
-        val crc32 = java.util.zip.CRC32().apply { update(chunkBytes) }.value
-        val crcHex = String.format("%08x", crc32)
-        val safeFileName = fileName.filter { it.code in 32..126 && it != '"' && it != '\\' }.ifEmpty { "file.bin" }
-
-        val url = java.net.URL("http://${endpoint.ip}:${endpoint.port}/api/v1/transfers/chunk")
-        var conn: java.net.HttpURLConnection? = null
-        var isSuccess = false
-        try {
-            conn = openPeerConnection(url)
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setFixedLengthStreamingMode(chunkBytes.size)
-            conn.connectTimeout = 4000
-            conn.readTimeout = 25000
-            conn.setRequestProperty("Content-Type", "application/octet-stream")
-            conn.setRequestProperty("Connection", "Keep-Alive")
-            conn.setRequestProperty("X-Transfer-Id", transferId)
-            conn.setRequestProperty("X-File-Name", safeFileName)
-            conn.setRequestProperty("X-File-Name-Encoded", java.net.URLEncoder.encode(fileName, "UTF-8"))
-            conn.setRequestProperty("X-File-Size", fileSize.toString())
-            conn.setRequestProperty("X-Chunk-Id", chunkId.toString())
-            conn.setRequestProperty("X-Chunk-Offset", chunkOffset.toString())
-            conn.setRequestProperty("X-Chunk-Length", chunkBytes.size.toString())
-            conn.setRequestProperty("X-Chunk-Crc32", crcHex)
-            conn.setRequestProperty("X-Total-Chunks", totalChunks.toString())
-            conn.setRequestProperty("X-Transport", endpoint.name)
-            conn.setRequestProperty("X-Transport-Kind", if (endpoint.kind == TransportKind.USB) "USB" else "WIFI")
-
-            conn.outputStream.use { it.write(chunkBytes) }
-
-            val code = conn.responseCode
-            return when (code) {
-                in 200..299 -> {
-                    try {
-                        conn.inputStream?.use { input ->
-                            val drain = ByteArray(1024)
-                            while (input.read(drain) != -1) {}
-                        }
-                    } catch (_: Throwable) {}
-                    isSuccess = true
-                    PostResult.SUCCESS
-                }
-                404 -> {
-                    try { conn.errorStream?.close() } catch (_: Throwable) {}
-                    PostResult.NOT_FOUND
-                }
-                else -> {
-                    try { conn.errorStream?.close() } catch (_: Throwable) {}
-                    PostResult.RETRY
-                }
-            }
-        } catch (_: Throwable) {
-            return PostResult.RETRY
-        } finally {
-            // Only disconnect on error; Keep-Alive retains the TCP socket in the pool for zero handshake overhead!
-            if (!isSuccess) {
-                try { conn?.disconnect() } catch (_: Throwable) {}
-            }
-        }
-    }
 
     private data class ChunkTask(
         val uri: Uri,
@@ -1403,10 +1278,14 @@ class MainActivity : ComponentActivity() {
             }
 
             val queue = ConcurrentLinkedQueue<ChunkTask>(allTasks)
+            // Give both verified links one chunk even if USB workers start first.
+            val splitStart = isMultipath && allTasks.size >= 2
+            val firstUsb = if (splitStart) queue.poll() else null
+            val firstWifi = if (splitStart) queue.poll() else null
             val usbBytesSent = AtomicLong(0L)
             val wifiBytesSent = AtomicLong(0L)
-            val usbActive = AtomicBoolean(hasUsb)
-            val wifiActive = AtomicBoolean(hasWifi)
+            val usbRetryAfter = AtomicLong(0L)
+            val wifiRetryAfter = AtomicLong(0L)
             val acknowledgedChunks = AtomicInteger(0)
             val transferFailed = AtomicBoolean(false)
             val fallbackNeeded = AtomicBoolean(false)
@@ -1471,8 +1350,8 @@ class MainActivity : ComponentActivity() {
                         progressPct = (totalSent.toFloat() / effectiveTotalBytes.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
                         etaSeconds = eta,
                         transports = listOfNotNull(
-                            if (hasUsb || curUsb > 0) TransportStats("USB Fast-Path", TransportKind.USB, smoothUsbMbps, 0.4, (curUsb / (256 * 1024)), usbActive.get()) else null,
-                            if (hasWifi || curWifi > 0) TransportStats("Wi-Fi", TransportKind.LAN, smoothWifiMbps, 1.5, (curWifi / (256 * 1024)), wifiActive.get()) else null
+                            if (hasUsb || curUsb > 0) TransportStats("USB Fast-Path", TransportKind.USB, smoothUsbMbps, 0.4, (curUsb / (256 * 1024)), usbRetryAfter.get() == 0L) else null,
+                            if (hasWifi || curWifi > 0) TransportStats("Wi-Fi", TransportKind.WIFI_DIRECT, smoothWifiMbps, 1.5, (curWifi / (256 * 1024)), wifiRetryAfter.get() == 0L) else null
                         ),
                         chunkStates = emptyList()
                     )
@@ -1485,13 +1364,13 @@ class MainActivity : ComponentActivity() {
             System.setProperty("http.keepAlive", "true")
             System.setProperty("http.maxConnections", "32")
 
-            // Pre-open FileChannels once per file to eliminate 1,456 ContentResolver Binder round-trips!
-            val openFdMap = ConcurrentHashMap<Uri, java.nio.channels.FileChannel>()
+            // Workers read independently into the same buffer they send over HTTP.
+            val openFdMap = ConcurrentHashMap<Uri, ParcelFileDescriptor>()
             for (uri in uris.distinct().take(64)) {
                 try {
                     val pfd = contentResolver.openFileDescriptor(uri, "r")
                     if (pfd != null) {
-                        openFdMap[uri] = ParcelFileDescriptor.AutoCloseInputStream(pfd).channel
+                        openFdMap[uri] = pfd
                     }
                 } catch (e: Throwable) {
                     Log.w("MainActivity", "Failed to pre-open channel for $uri: ${e.message}")
@@ -1502,16 +1381,15 @@ class MainActivity : ComponentActivity() {
                 val cached = openFdMap[task.uri]
                 if (cached != null) {
                     try {
-                        val channel = cached
-                        val buffer = java.nio.ByteBuffer.wrap(buf)
                         var bytesRead = 0
                         while (bytesRead < task.chunkLength) {
-                            val r = channel.read(buffer, task.chunkOffset + bytesRead)
+                            val r = android.system.Os.pread(cached.fileDescriptor, buf, bytesRead,
+                                task.chunkLength - bytesRead, task.chunkOffset + bytesRead)
                             if (r <= 0) break
                             bytesRead += r
                         }
                         if (bytesRead == task.chunkLength) buf else if (bytesRead > 0) buf.copyOf(bytesRead) else ByteArray(0)
-                    } catch (_: Throwable) {
+                    } catch (_: android.system.ErrnoException) {
                         readChunkBytes(task.uri, task.chunkOffset, task.chunkLength)
                     }
                 } else {
@@ -1523,31 +1401,35 @@ class MainActivity : ComponentActivity() {
                 postChunkDetailed(endpoint, task.fileTransferId, task.fileName, task.fileSize,
                     task.chunkId, task.chunkOffset, task.totalChunks, bytes)
 
-            suspend fun runWorker(primary: TransportEndpoint, alternate: TransportEndpoint?) {
-                val primaryActive = if (primary.kind == TransportKind.USB) usbActive else wifiActive
+            suspend fun runWorker(primary: TransportEndpoint, alternate: TransportEndpoint?, initial: ChunkTask?) {
+                val retryAfter = if (primary.kind == TransportKind.USB) usbRetryAfter else wifiRetryAfter
+                var first = initial
                 var buffer = ByteArray(0)
                 while (kotlinx.coroutines.currentCoroutineContext().isActive && !transferFailed.get() && !fallbackNeeded.get()) {
-                    val task = queue.poll() ?: return
+                    val task = first ?: queue.poll() ?: return
+                    first = null
                     if (buffer.size != task.chunkLength) buffer = ByteArray(task.chunkLength)
                     val bytes = readChunkFromChannel(task, buffer)
                     if (bytes == null || bytes.size != task.chunkLength) {
                         transferFailed.set(true)
                         return
                     }
-                    var endpoint = if (primaryActive.get() || alternate == null) primary else alternate
+                    val retryAt = retryAfter.get()
+                    val usePrimary = alternate == null || retryAt == 0L ||
+                        (android.os.SystemClock.elapsedRealtime() >= retryAt && retryAfter.compareAndSet(retryAt, Long.MAX_VALUE))
+                    var endpoint = if (usePrimary) primary else alternate!!
                     var result = sendChunk(endpoint, task, bytes)
                     if (result == PostResult.RETRY) {
                         result = sendChunk(endpoint, task, bytes)
                     }
                     if (result == PostResult.RETRY && alternate != null) {
-                        if (endpoint == primary) {
-                            primaryActive.set(false)
-                            endpoint = alternate
-                            result = sendChunk(endpoint, task, bytes)
-                        }
+                        if (endpoint == primary) retryAfter.set(android.os.SystemClock.elapsedRealtime() + 2000L)
+                        endpoint = if (endpoint == primary) alternate else primary
+                        result = sendChunk(endpoint, task, bytes)
                     }
                     when (result) {
                         PostResult.SUCCESS -> {
+                            (if (endpoint.kind == TransportKind.USB) usbRetryAfter else wifiRetryAfter).set(0)
                             val counter = if (endpoint.kind == TransportKind.USB) usbBytesSent else wifiBytesSent
                             counter.addAndGet(bytes.size.toLong())
                             acknowledgedChunks.incrementAndGet()
@@ -1561,11 +1443,13 @@ class MainActivity : ComponentActivity() {
             val sendStarted = android.os.SystemClock.elapsedRealtime()
             try {
                 coroutineScope {
-                    if (usbEndpoint != null) repeat(if (isMultipath) 3 else 4) {
-                        launch(Dispatchers.IO) { runWorker(usbEndpoint, wifiEndpoint) }
+                    if (usbEndpoint != null) repeat(4) {
+                        val initial = if (it == 0) firstUsb else null
+                        launch(Dispatchers.IO) { runWorker(usbEndpoint, wifiEndpoint, initial) }
                     }
-                    if (wifiEndpoint != null) repeat(if (isMultipath) 4 else 5) {
-                        launch(Dispatchers.IO) { runWorker(wifiEndpoint, usbEndpoint) }
+                    if (wifiEndpoint != null) repeat(4) {
+                        val initial = if (it == 0) firstWifi else null
+                        launch(Dispatchers.IO) { runWorker(wifiEndpoint, usbEndpoint, initial) }
                     }
                 }
             } finally {

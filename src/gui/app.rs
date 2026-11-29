@@ -17,6 +17,7 @@ use super::theme;
 use super::transfer_view::*;
 use super::widgets::*;
 use super::wizard_view::*;
+use super::wifi;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActiveView {
@@ -30,6 +31,7 @@ pub enum ActiveView {
 
 struct HardwareMonitorData {
     usb_ok: bool,
+    usb_verified: bool,
     usb_name: Option<String>,
     rndis_ip: Option<String>,
     pc_caps: crate::discovery::WifiCapsInfo,
@@ -67,7 +69,8 @@ enum WizardEvent {
     WifiConnected {
         ip: String,
     },
-    Phase5UsbConfirmed,
+    NeedsChoice(String),
+    PairConfirmed { usb_ready: bool, wifi_ip: Option<String> },
 }
 
 pub struct ShareDashApp {
@@ -78,6 +81,9 @@ pub struct ShareDashApp {
     pub pc2pc_state: PcToPcViewState,
     pub transfer_state: TransferViewState,
     pub info_state: InfoViewState,
+    wizard_job: Option<tokio::task::JoinHandle<()>>,
+    wizard_generation: u64,
+    mode_selected: bool,
     receive_activity: ReceiveActivity,
 }
 
@@ -101,6 +107,7 @@ impl ShareDashApp {
             pc2pc_state: PcToPcViewState::default(),
             transfer_state: TransferViewState::default(),
             info_state: InfoViewState::default(),
+            wizard_job: None, wizard_generation: 0, mode_selected: false,
             receive_activity: ReceiveActivity::default(),
         };
 
@@ -129,6 +136,55 @@ impl ShareDashApp {
         })
         .detach();
 
+        // Wireless association can precede USB detection or pairing. Publish it on
+        // its own cadence rather than waiting for the USB/ADB hardware sweep.
+        let engine = self.engine.clone();
+        let (wifi_tx, mut wifi_rx) = futures::channel::mpsc::unbounded();
+        self.engine.tokio_handle.spawn(async move {
+            loop {
+                if !engine.is_transfer_active.load(std::sync::atomic::Ordering::Relaxed) {
+                    let networks = wifi::wifi_networks().await;
+                    let name = networks.iter().find(|n| n.name.starts_with("DIRECT-"))
+                        .or_else(|| networks.first()).map(|n| n.name.clone());
+                    let peer = engine.state.active_paired_peer.lock().clone();
+                    let endpoint = engine.paired_endpoint.lock().clone()
+                        .filter(|p| Some(&p.name) == peer.as_ref());
+                    let direct = if peer.is_none() || endpoint.is_some() {
+                        engine.direct_peer(&networks, endpoint.as_ref()).await
+                    } else { None };
+                    if wifi_tx.unbounded_send((peer, name, direct)).is_err() { break; }
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some((peer, network, direct)) = wifi_rx.next().await {
+                let _ = this.update(cx, |view, cx| {
+                    if peer != *view.engine.state.active_paired_peer.lock() { return; }
+                    view.transfer_state.wifi_network = network;
+                    if direct.is_none() && view.transfer_state.direct_candidate.as_ref() == Some(&view.transfer_state.wifi_target_ip) {
+                        view.transfer_state.wifi_ready = false;
+                        view.wizard_state.wifi_ready = false;
+                        view.wizard_state.wifi_ip = None;
+                    }
+                    view.transfer_state.direct_candidate = direct.clone();
+                    if let (Some(ip), Some(_)) = (direct, peer) {
+                        if !view.transfer_state.wifi_ready && !view.mode_selected {
+                            view.transfer_state.send_mode = if view.transfer_state.usb_ready {
+                                SendModeChoice::Multipath
+                            } else { SendModeChoice::WifiOnly };
+                        }
+                        view.transfer_state.wifi_ready = true;
+                        view.transfer_state.wifi_target_ip = ip.clone();
+                        view.transfer_state.wifi_target_port = 54321;
+                        view.wizard_state.wifi_ready = true;
+                        view.wizard_state.wifi_ip = Some(ip);
+                    }
+                    cx.notify();
+                });
+            }
+        }).detach();
+
         let engine_clone = self.engine.clone();
         let (tx_hw, mut rx_hw) = futures::channel::mpsc::unbounded::<HardwareMonitorData>();
 
@@ -145,16 +201,25 @@ impl ShareDashApp {
 
                 let (usb_ok, usb_name, rndis_ip) = engine_clone.check_usb_status().await;
                 let pc_caps = crate::hotspot::detect_pc_wifi_caps().await;
-                let wifi_on = crate::hotspot::check_pc_wifi_adapter_enabled().await;
+                let wifi_on = wifi::check_pc_wifi_adapter_enabled().await;
                 let paired = engine_clone.state.active_paired_peer.lock().clone();
                 let pending = engine_clone.state.pending_pair.lock().clone();
+                let paired_endpoint = engine_clone.paired_endpoint.lock().clone()
+                    .filter(|p| Some(&p.name) == paired.as_ref())
+                    .or_else(|| pending.as_ref()
+                        .filter(|p| p.status == "ACCEPTED" && Some(&p.initiator_name) == paired.as_ref())
+                        .map(|p| super::engine::PairedEndpoint {
+                            name: p.initiator_name.clone(), id: Some(p.initiator_device_id.clone()),
+                            ip: p.initiator_ip.clone(), port: p.initiator_port,
+                        }));
+                let usb_return = if let Some(peer) = paired_endpoint.as_ref() {
+                    engine_clone.verified_usb_return(rndis_ip.as_deref(), peer).await
+                } else { None };
+                let usb_verified = usb_return.is_some();
+                let usb_ok = usb_ok || usb_verified;
+                let rndis_ip = usb_return.map(|(ip, _)| ip).filter(|ip| ip != "127.0.0.1");
 
-                let endpoint = pending.as_ref()
-                    .filter(|p| p.status == "ACCEPTED" && Some(&p.initiator_name) == paired.as_ref())
-                    .map(|p| (p.initiator_ip.clone(), p.initiator_port))
-                    .or_else(|| engine_clone.paired_endpoint.lock().as_ref()
-                        .filter(|(name, _, _)| Some(name) == paired.as_ref())
-                        .map(|(_, ip, port)| (ip.clone(), *port)));
+                let endpoint = paired_endpoint.as_ref().map(|p| (p.ip.clone(), p.port));
                 let pending_data = pending
                     .filter(|request| request.status == "PENDING")
                     .map(|request| PendingPairData {
@@ -167,6 +232,7 @@ impl ShareDashApp {
                 if tx_hw
                     .unbounded_send(HardwareMonitorData {
                         usb_ok,
+                        usb_verified,
                         usb_name,
                         rndis_ip,
                         pc_caps,
@@ -187,6 +253,7 @@ impl ShareDashApp {
         cx.spawn(async move |this, cx| {
             while let Some(data) = rx_hw.next().await {
                 let _ = this.update(cx, |view, cx| {
+                    if data.paired != *view.engine.state.active_paired_peer.lock() { return; }
                     view.home_status.usb_connected = data.usb_ok;
                     view.home_status.usb_name = data.usb_name.clone();
                     view.home_status.wifi_standard = data.pc_caps.wifi_standard.clone();
@@ -202,7 +269,9 @@ impl ShareDashApp {
                     view.wizard_state.pc_wifi_phy = data.pc_caps.max_phy_rate_mbps;
                     view.wizard_state.pc_wifi_enabled = data.wifi_on;
 
-                    if data.usb_ok {
+                    let same_wifi_target = view.transfer_state.wifi_ready &&
+                        data.rndis_ip.as_ref() == Some(&view.transfer_state.wifi_target_ip);
+                    if data.usb_verified && !same_wifi_target {
                         view.transfer_state.usb_ready = true;
                         // Prioritize RNDIS Tethering (direct NIC ~35-42 MB/s) over ADB forward (127.0.0.1:54325, ~20 MB/s)
                         if let Some(ref r_ip) = data.rndis_ip {
@@ -216,10 +285,16 @@ impl ShareDashApp {
                         view.transfer_state.usb_ready = false;
                     }
 
+                    if peer_changed && data.paired.is_none() {
+                        view.transfer_state = TransferViewState::default();
+                        view.wizard_state = WizardViewState::default();
+                        view.pc2pc_state = PcToPcViewState::default();
+                        view.active_view = ActiveView::Home;
+                    }
                     if let Some(ref peer) = data.paired {
                         view.transfer_state.target_name = peer.clone();
                         if let Some((ip, port)) = data.endpoint {
-                            if ip != "127.0.0.1" && data.rndis_ip.as_ref() != Some(&ip) {
+                            if peer_changed && ip != "127.0.0.1" && data.rndis_ip.as_ref() != Some(&ip) {
                                 view.transfer_state.wifi_target_ip = ip;
                                 view.transfer_state.wifi_target_port = port;
                                 view.transfer_state.wifi_ready = true;
@@ -227,7 +302,8 @@ impl ShareDashApp {
                             } else if peer_changed {
                                 view.transfer_state.wifi_ready = view.wizard_state.wifi_ready;
                             }
-                            if peer_changed && matches!(view.active_view, ActiveView::PcToPc | ActiveView::Wizard) {
+                            if peer_changed && (view.active_view == ActiveView::PcToPc ||
+                                (view.active_view == ActiveView::Wizard && view.wizard_state.waiting_for_usb)) {
                                 view.active_view = ActiveView::Transfer;
                             }
                         }
@@ -246,7 +322,7 @@ impl ShareDashApp {
         let state = self.engine.state.clone();
         if action.eq_ignore_ascii_case("accept") {
             if let Some(req) = state.pending_pair.lock().as_ref() {
-                *self.engine.paired_endpoint.lock() = Some((req.initiator_name.clone(), req.initiator_ip.clone(), req.initiator_port));
+                *self.engine.paired_endpoint.lock() = Some(super::engine::PairedEndpoint { name: req.initiator_name.clone(), id: Some(req.initiator_device_id.clone()), ip: req.initiator_ip.clone(), port: req.initiator_port });
             }
         }
         let request = PairRespondRequest {
@@ -264,9 +340,13 @@ impl ShareDashApp {
 
     // ── Navigation Transitions ────────────────────────────────
     pub fn navigate_to(&mut self, view: ActiveView, cx: &mut Context<Self>) {
+        if self.active_view == ActiveView::Wizard && view != ActiveView::Wizard {
+            self.wizard_generation += 1;
+            if let Some(job) = self.wizard_job.take() { job.abort(); }
+        }
         self.active_view = view;
         match view {
-            ActiveView::Wizard => self.start_wizard_flow(cx),
+            ActiveView::Wizard => self.start_wizard_flow(false, cx),
             ActiveView::PcToPc => self.start_pc2pc_flow(cx),
             ActiveView::Info => self.load_info_view(cx),
             _ => {}
@@ -275,7 +355,11 @@ impl ShareDashApp {
     }
 
     // ── Wizard Workflow Automation ────────────────────────────
-    fn start_wizard_flow(&mut self, cx: &mut Context<Self>) {
+    fn start_wizard_flow(&mut self, usb_only: bool, cx: &mut Context<Self>) {
+        if let Some(job) = self.wizard_job.take() { job.abort(); }
+        self.wizard_generation += 1;
+        let generation = self.wizard_generation;
+        self.mode_selected = usb_only;
         self.wizard_state = WizardViewState::default();
         self.wizard_state.current_phase = 1;
         self.wizard_state.logs.clear();
@@ -286,7 +370,7 @@ impl ShareDashApp {
         let engine = self.engine.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<WizardEvent>();
 
-        self.engine.tokio_handle.spawn(async move {
+        self.wizard_job = Some(self.engine.tokio_handle.spawn(async move {
             let (usb_ok, usb_name, rndis_ip) = engine.check_usb_status().await;
 
             if usb_ok {
@@ -310,125 +394,126 @@ impl ShareDashApp {
                     ip: usb_ip.clone(),
                     port: usb_port,
                 });
-                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info("Step 2: Exchanging Wi-Fi specifications over USB...")));
+                let mut wifi_ip = None;
+                if !usb_only {
+                    let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info("Step 2: Exchanging Wi-Fi specifications over USB...")));
 
-                let phone_caps = engine.query_phone_wifi_caps_http(&usb_ip, usb_port).await;
-                let pc_wifi_on = crate::hotspot::check_pc_wifi_adapter_enabled().await;
+                    // Older APKs omit device_id in the hotspot reply. Read it while USB is still up.
+                    let (phone_caps, usb_info) = tokio::join!(
+                        engine.query_phone_wifi_caps_http(&usb_ip, usb_port),
+                        engine.peer_info_at(&usb_ip, usb_port)
+                    );
+                    let usb_id = usb_info.as_ref().and_then(|info| info["device_id"].as_str()).filter(|id| !id.is_empty());
+                    let pc_wifi_on = wifi::check_pc_wifi_adapter_enabled().await;
 
-                let (phone_wifi_standard, phone_wifi_phy) = if let Some(ref p_caps) = phone_caps {
-                    (p_caps.wifi_standard.clone(), p_caps.max_phy_rate_mbps)
-                } else {
-                    ("Unknown".to_string(), 0)
-                };
+                    let (phone_wifi_standard, phone_wifi_phy) = if let Some(ref p_caps) = phone_caps {
+                        (p_caps.wifi_standard.clone(), p_caps.max_phy_rate_mbps)
+                    } else {
+                        ("Unknown".to_string(), 0)
+                    };
 
-                let _ = tx.unbounded_send(WizardEvent::CapsSynchronized {
-                    phone_wifi_standard,
-                    phone_wifi_phy,
-                    pc_wifi_on,
-                });
-                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("Hardware capabilities synchronized.")));
+                    let _ = tx.unbounded_send(WizardEvent::CapsSynchronized {
+                        phone_wifi_standard,
+                        phone_wifi_phy,
+                        pc_wifi_on,
+                    });
+                    let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("Hardware capabilities synchronized.")));
 
-                let mut wifi_connected = false;
+                    if !pc_wifi_on {
+                        let _ = tx.unbounded_send(WizardEvent::NeedsChoice("Turn on PC Wi-Fi to add the wireless connection.".into()));
+                        return;
+                    }
 
-                // Phase 3 & 4: Optimal Host & Hotspot Provisioning (Phone Wi-Fi Direct Primary, PC Hotspot Fallback)
-                if pc_wifi_on {
+                    // Phase 3 & 4: Optimal Host & Hotspot Provisioning (Phone Wi-Fi Direct Primary, PC Hotspot Fallback)
                     let _ = tx.unbounded_send(WizardEvent::Phase3OptimalHost {
                         choice: "Phone".into(),
                         reason: "Wi-Fi Direct".into(),
                     });
                     // ── Primary Strategy: Request Phone to host 5GHz Wi-Fi Direct / LocalHotspot ──
-                    let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info("Requesting Phone to start 5GHz Wi-Fi Direct / Hotspot over USB...")));
+                    let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info("Waiting for the phone to start Wi-Fi Direct…")));
 
-                    let result = crate::hotspot::request_phone_hotspot(&usb_ip, usb_port).await;
-                    let usb_only = matches!(result, crate::hotspot::PhoneHotspot::UsbOnly);
-                    if let crate::hotspot::PhoneHotspot::Ready(p_ssid, p_pass, p_gw) = result {
-                        let _ = tx.unbounded_send(WizardEvent::Phase4HotspotActive {
-                            ssid: p_ssid.clone(),
-                            band: "5 GHz".to_string(),
-                        });
-                        let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok(format!("Phone 5GHz AP Active (SSID: '{}')", p_ssid))));
-                        let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info(format!("Connecting PC Wi-Fi to phone hotspot '{}'...", p_ssid))));
-
-                        let _ = crate::hotspot::connect_to_phone_hotspot(&p_ssid, &p_pass).await;
-
-                        let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info("Waiting for PC to bind to 5GHz Wi-Fi network...")));
-
-                        let detected_ip = crate::hotspot::wait_for_phone_hotspot_interface(
-                            Duration::from_secs(35),
-                            &p_ssid,
-                            Some(&p_gw),
-                        ).await;
-
-                        if let Some(target_ip) = detected_ip {
-                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info(format!("Verifying direct 5GHz link & pairing at {}:54321...", target_ip))));
-
-                            let verified = engine.verify_and_pair_wifi_with_retries(&target_ip, 54321, 15).await;
-                            if verified {
-                                let _ = tx.unbounded_send(WizardEvent::WifiConnected { ip: target_ip.clone() });
-                                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok(format!("5GHz Wi-Fi Direct link verified & paired: {}:54321", target_ip))));
-                                wifi_connected = true;
-                            } else {
-                                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::warn(format!("Could not verify link to phone via Wi-Fi ({}:54321).", target_ip))));
-                            }
-                        } else {
-                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::warn("PC Wi-Fi did not associate to phone hotspot within timeout.")));
-                        }
-                    } else if !usb_only {
-                        let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::warn("Phone hotspot unavailable.")));
-                    }
-
-                    // ── Fallback Strategy: Create PC Hotspot if Phone Hosting failed ──
-                    if !wifi_connected && !usb_only {
-                        let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::warn("Phone Wi-Fi Direct not active. Falling back to PC Hotspot...")));
-
-                        let (ssid, password) = crate::hotspot::generate_hotspot_credentials();
-                        if let Ok(info) = crate::hotspot::create_hotspot(&ssid, &password, true).await {
+                    let result = wifi::request_phone_hotspot(&usb_ip, usb_port).await;
+                    match result {
+                        wifi::PhoneHotspot::Ready { ssid, password, gateway, device_id } => {
+                            let Some(phone_id) = device_id.as_deref().or(usb_id) else {
+                                let _ = tx.unbounded_send(WizardEvent::NeedsChoice("Could not read the phone’s identity over USB. Check ShareDash on the phone and retry.".into()));
+                                return;
+                            };
                             let _ = tx.unbounded_send(WizardEvent::Phase4HotspotActive {
-                                ssid: info.ssid.clone(),
-                                band: info.band.clone(),
+                                ssid: ssid.clone(), band: String::new(),
                             });
-                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok(format!("PC Fallback Hotspot Active (SSID: {}, Band: {})", info.ssid, info.band))));
+                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info(format!("Checking the connection to {ssid}…"))));
+                            match engine.join_phone_wifi(&ssid, &password, phone_id, &gateway, usb_info.as_ref(), |status| {
+                                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info(status)));
+                            }).await {
+                                Ok(ip) => {
+                                    wifi_ip = Some(ip.clone());
+                                    let _ = tx.unbounded_send(WizardEvent::WifiConnected { ip });
+                                }
+                                Err(error) => {
+                                    let _ = tx.unbounded_send(WizardEvent::NeedsChoice(error.to_string()));
+                                    return;
+                                }
+                            }
+                        }
+                        wifi::PhoneHotspot::UsbOnly => {}
+                        wifi::PhoneHotspot::Unknown => {
+                            let _ = tx.unbounded_send(WizardEvent::NeedsChoice("The phone did not confirm Wi-Fi Direct setup.".into()));
+                            return;
+                        }
+                        wifi::PhoneHotspot::Unavailable => {
+                            if wifi::connected_wifi_ssids().await.iter().any(|ssid| ssid.starts_with("DIRECT-")) {
+                                let _ = tx.unbounded_send(WizardEvent::NeedsChoice("The phone could not confirm its existing Wi-Fi Direct group.".into()));
+                                return;
+                            }
+                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::warn("Phone Wi-Fi Direct not active. Falling back to PC Hotspot...")));
 
-                            let sent = engine
-                                .send_wifi_connect_over_usb(&usb_ip, usb_port, &info.ssid, &info.password)
-                                .await;
+                            let (ssid, password) = crate::hotspot::generate_hotspot_credentials();
+                            if let Ok(info) = crate::hotspot::create_hotspot(&ssid, &password, true).await {
+                                let _ = tx.unbounded_send(WizardEvent::Phase4HotspotActive {
+                                    ssid: info.ssid.clone(),
+                                    band: info.band.clone(),
+                                });
+                                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok(format!("PC Fallback Hotspot Active (SSID: {}, Band: {})", info.ssid, info.band))));
 
-                            if sent {
-                                let _ = tx.unbounded_send(WizardEvent::HotspotCredsTransferred);
-                                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("Hotspot credentials transferred via USB.")));
+                                let sent = engine
+                                    .send_wifi_connect_over_usb(&usb_ip, usb_port, &info.ssid, &info.password)
+                                    .await;
 
-                                for _ in 0..25 {
-                                    if let Some(ip) = crate::hotspot::fast_scan_hotspot_clients(54321).await {
-                                        if engine.http_probe(&ip, 54321).await {
-                                            let synack = engine.pair_handshake_target(&ip, 54321).await;
-                                            if synack {
+                                if sent {
+                                    let _ = tx.unbounded_send(WizardEvent::HotspotCredsTransferred);
+                                    let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("Hotspot credentials transferred via USB.")));
+
+                                    for _ in 0..25 {
+                                        if let Some(ip) = crate::hotspot::fast_scan_hotspot_clients(54321).await {
+                                            if usb_id.is_some() && engine.peer_id_at(&ip, 54321).await.as_deref() == usb_id {
                                                 let _ = tx.unbounded_send(WizardEvent::WifiConnected { ip: ip.clone() });
                                                 let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok(format!("Phone connected to PC fallback hotspot (IP: {})", ip))));
-                                                wifi_connected = true;
+                                                wifi_ip = Some(ip);
                                                 break;
                                             }
                                         }
+                                        tokio::time::sleep(Duration::from_millis(400)).await;
                                     }
-                                    tokio::time::sleep(Duration::from_millis(400)).await;
                                 }
+                            }
+                            if wifi_ip.is_none() {
+                                let _ = tx.unbounded_send(WizardEvent::NeedsChoice("The phone did not connect to the PC hotspot.".into()));
+                                return;
                             }
                         }
                     }
                 }
 
-                // Phase 5: USB Handshake
-                let syn = engine.http_probe(&usb_ip, usb_port).await;
-                if syn {
-                    let synack = engine.pair_handshake_target(&usb_ip, usb_port).await;
-                    if synack {
-                        let _ = tx.unbounded_send(WizardEvent::Phase5UsbConfirmed);
-                        let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("USB channel handshake confirmed (Fast-Path Line Speed).")));
-                        if wifi_connected {
-                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("Dual-Channel Multipath (Fast USB + 5GHz Wi-Fi Direct) READY!")));
-                        } else {
-                            let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::ok("USB Fast-Path Channel READY to transfer!")));
-                        }
-                    }
+                let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::info("Confirm pairing on the phone…")));
+                let (pair_ip, pair_port) = wifi_ip.as_deref().map_or((usb_ip.as_str(), usb_port), |ip| (ip, 54321));
+                if engine.pair_handshake_target(pair_ip, pair_port).await {
+                    let paired_id = engine.paired_endpoint.lock().as_ref().and_then(|p| p.id.clone());
+                    let usb_ready = wifi_ip.is_none() || (wifi_ip.as_ref() != Some(&usb_ip) && paired_id.is_some()
+                        && engine.peer_id_at(&usb_ip, usb_port).await == paired_id);
+                    let _ = tx.unbounded_send(WizardEvent::PairConfirmed { usb_ready, wifi_ip });
+                } else {
+                    let _ = tx.unbounded_send(WizardEvent::NeedsChoice("Pairing did not finish. Check ShareDash on the phone and try again.".into()));
                 }
             } else {
                 let _ = tx.unbounded_send(WizardEvent::UsbStatus {
@@ -438,11 +523,12 @@ impl ShareDashApp {
                 });
                 let _ = tx.unbounded_send(WizardEvent::Log(LogEntry::warn("USB not detected. Plug in USB cable or click 'Continue in Wireless Mode'.")));
             }
-        });
+        }));
 
         cx.spawn(async move |this, cx| {
             while let Some(ev) = rx.next().await {
                 let _ = this.update(cx, |view, cx| {
+                    if generation != view.wizard_generation { return; }
                     match ev {
                         WizardEvent::Log(entry) => {
                             view.wizard_state.logs.push(entry);
@@ -487,12 +573,23 @@ impl ShareDashApp {
                             view.wizard_state.wifi_ip = Some(ip);
                             view.wizard_state.wifi_ready = true;
                         }
-                        WizardEvent::Phase5UsbConfirmed => {
+                        WizardEvent::NeedsChoice(reason) => {
+                            view.wizard_state.needs_choice = true;
+                            view.wizard_state.logs.push(LogEntry::warn(reason));
+                        }
+                        WizardEvent::PairConfirmed { usb_ready, wifi_ip } => {
+                            view.wizard_state.wifi_ready = wifi_ip.is_some();
+                            view.wizard_state.wifi_ip = wifi_ip;
+                            view.mode_selected = !view.wizard_state.wifi_ready;
                             view.wizard_state.current_phase = 5;
-                            view.wizard_state.usb_ready = true;
-                            view.transfer_state.usb_ready = true;
+                            view.wizard_state.usb_ready = usb_ready;
+                            view.transfer_state.usb_ready = usb_ready;
                             view.transfer_state.wifi_ready = view.wizard_state.wifi_ready;
-                            view.transfer_state.send_mode = if view.wizard_state.wifi_ready { SendModeChoice::Multipath } else { SendModeChoice::UsbOnly };
+                            view.transfer_state.send_mode = match (usb_ready, view.wizard_state.wifi_ready) {
+                                (true, true) => SendModeChoice::Multipath,
+                                (_, true) => SendModeChoice::WifiOnly,
+                                _ => SendModeChoice::UsbOnly,
+                            };
                             view.transfer_state.usb_target_ip = view.wizard_state.usb_ip.clone();
                             view.transfer_state.usb_target_port = view.wizard_state.usb_port;
                             if let Some(ip) = &view.wizard_state.wifi_ip {
@@ -617,9 +714,23 @@ impl ShareDashApp {
     // ── Execute Transfer Action ───────────────────────────────
     pub fn trigger_start_transfer(&mut self, cx: &mut Context<Self>) {
         if let Some(ref path) = self.transfer_state.selected_path.clone() {
+            let ready = match self.transfer_state.send_mode {
+                SendModeChoice::UsbOnly => self.transfer_state.usb_ready,
+                SendModeChoice::WifiOnly => self.transfer_state.wifi_ready,
+                SendModeChoice::Multipath => self.transfer_state.usb_ready || self.transfer_state.wifi_ready,
+            };
+            if !ready {
+                super::transfer_log::record("send_blocked", serde_json::json!({
+                    "reason":"Selected link unavailable", "usb_ready":self.transfer_state.usb_ready,
+                    "wifi_ready":self.transfer_state.wifi_ready, "mode":format!("{:?}", self.transfer_state.send_mode)}));
+                self.transfer_state.error_message = Some("Connect a device on the selected link first.".into());
+                cx.notify();
+                return;
+            }
             self.transfer_state.is_transferring = true;
             self.transfer_state.error_message = None;
             self.transfer_state.completed_result = None;
+            self.transfer_state.live_progress = None;
 
             let engine = self.engine.clone();
             let file_path = path.clone();
@@ -763,6 +874,39 @@ impl Render for ShareDashApp {
                 ),
         );
 
+        if self.home_status.paired_peer.is_some() && !self.transfer_state.is_transferring
+            && !self.receive_activity.files.iter().any(|f| f.status.is_active()) {
+            root = root.child(action_button("disconnect-peer", "Disconnect device", false)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.wizard_generation += 1;
+                    if let Some(job) = this.wizard_job.take() { job.abort(); }
+                    *this.engine.state.active_paired_peer.lock() = None;
+                    let endpoint = this.engine.paired_endpoint.lock().take();
+                    if let Some(endpoint) = endpoint {
+                        let ip = endpoint.ip;
+                        let port = endpoint.port;
+                        let id = this.engine.state.device_id.clone();
+                        let name = this.engine.state.device_name.clone();
+                        this.engine.tokio_handle.spawn(async move {
+                            if let Ok(client) = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build() {
+                                let _ = client.post(format!("http://{ip}:{port}/api/v1/pair/respond"))
+                                    .json(&serde_json::json!({"action":"REJECT", "step":"DISCONNECT", "target_device_id":id, "target_name":name}))
+                                    .send().await;
+                            }
+                        });
+                    }
+                    *this.engine.state.pending_pair.lock() = None;
+                    *this.engine.state.outgoing_pair.lock() = None;
+                    this.home_status.paired_peer = None;
+                    this.home_status.pending_pair = None;
+                    this.transfer_state = TransferViewState::default();
+                    this.wizard_state = WizardViewState::default();
+                    this.pc2pc_state = PcToPcViewState::default();
+                    this.mode_selected = false;
+                    this.navigate_to(ActiveView::Home, cx);
+                })));
+        }
+
         // ── Active View Dispatcher ────────────────────────────
         let content = match self.active_view {
             ActiveView::Home => {
@@ -786,24 +930,11 @@ impl Render for ShareDashApp {
                         let engine = this.engine.clone();
                         let (tx, rx) = futures::channel::oneshot::channel();
                         this.engine.tokio_handle.spawn(async move {
-                            let mut candidates: Vec<_> = engine.state.discovery.get_active_peers().into_iter()
-                                .filter(|p| p.os_name.to_lowercase().starts_with("android"))
-                                .map(|p| (p.remote_addr.ip().to_string(), p.server_port)).collect();
-                            if let Some(ip) = crate::hotspot::detect_phone_hotspot_gateway().await {
-                                candidates.insert(0, (ip, 54321));
-                            }
-                            for (ip, port) in candidates {
-                                let client = reqwest::Client::new();
-                                let reply = client.get(format!("http://{ip}:{port}/api/v1/info"))
-                                    .timeout(Duration::from_secs(2)).send().await;
-                                if let Ok(reply) = reply {
-                                    if let Ok(info) = reply.json::<serde_json::Value>().await {
-                                        if info["direct_host_ip"].as_str() == Some(ip.as_str()) &&
-                                            engine.pair_handshake_target(&ip, port).await {
-                                            let _ = tx.send(Some((ip, port)));
-                                            return;
-                                        }
-                                    }
+                            let networks = wifi::wifi_networks().await;
+                            if let Some(ip) = engine.direct_peer(&networks, None).await {
+                                if engine.pair_handshake_target(&ip, 54321).await {
+                                    let _ = tx.send(Some((ip, 54321)));
+                                    return;
                                 }
                             }
                             let _ = tx.send(None);
@@ -828,14 +959,8 @@ impl Render for ShareDashApp {
                     cx.listener(|_, _, _, _| {
                         crate::hotspot::open_windows_wifi_settings();
                     }),
-                    cx.listener(|this, _, _, cx| {
-                        this.wizard_state.current_phase = 5;
-                        this.wizard_state.usb_ready = true;
-                        this.wizard_state
-                            .logs
-                            .push(LogEntry::info("Continuing in High-Speed USB-Only Mode."));
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, _, cx| this.start_wizard_flow(false, cx)),
+                    cx.listener(|this, _, _, cx| this.start_wizard_flow(true, cx)),
                     cx.listener(|this, _, _, cx| {
                         // Proceed to send files with wizard settings
                         this.transfer_state.usb_ready = this.wizard_state.usb_ready;
@@ -919,6 +1044,7 @@ impl Render for ShareDashApp {
                         this.transfer_state.wifi_target_ip = this.pc2pc_state.target_ip.clone();
                         this.transfer_state.wifi_target_port = this.pc2pc_state.target_port;
                         this.transfer_state.target_name = this.pc2pc_state.selected_pc_name.clone();
+                        this.mode_selected = true;
                         this.transfer_state.send_mode = SendModeChoice::WifiOnly;
                         this.navigate_to(ActiveView::Transfer, cx);
                     }),
@@ -927,6 +1053,32 @@ impl Render for ShareDashApp {
             ActiveView::Transfer => {
                 render_transfer_view(
                     &self.transfer_state,
+                    cx.listener(|this, _, _, cx| {
+                        let Some(ip) = this.transfer_state.direct_candidate.clone() else { return };
+                        let engine = this.engine.clone();
+                        let (tx, rx) = futures::channel::oneshot::channel();
+                        this.transfer_state.pairing_direct = true;
+                        this.engine.tokio_handle.spawn(async move {
+                            let ok = engine.pair_handshake_target(&ip, 54321).await;
+                            let _ = tx.send((ok, ip));
+                        });
+                        cx.spawn(async move |this, cx| {
+                            let result = rx.await;
+                            let _ = this.update(cx, |view, cx| {
+                                view.transfer_state.pairing_direct = false;
+                                if let Ok((true, ip)) = result {
+                                    view.transfer_state.wifi_target_ip = ip;
+                                    view.transfer_state.wifi_ready = true;
+                                    view.transfer_state.send_mode = SendModeChoice::WifiOnly;
+                                    view.transfer_state.error_message = None;
+                                } else {
+                                    view.transfer_state.error_message = Some("Phone pairing was not confirmed.".into());
+                                }
+                                cx.notify();
+                            });
+                        }).detach();
+                        cx.notify();
+                    }),
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::Home, cx)),
                     cx.listener(|_this, _, _, cx| {
                         // Browse file via native Windows dialog on a dedicated thread to avoid COM conflicts
@@ -985,14 +1137,17 @@ impl Render for ShareDashApp {
                         .detach();
                     }),
                     cx.listener(|this, _, _, cx| {
+                        this.mode_selected = true;
                         this.transfer_state.send_mode = SendModeChoice::UsbOnly;
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
+                        this.mode_selected = true;
                         this.transfer_state.send_mode = SendModeChoice::WifiOnly;
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
+                        this.mode_selected = true;
                         this.transfer_state.send_mode = SendModeChoice::Multipath;
                         cx.notify();
                     }),
@@ -1036,6 +1191,13 @@ impl Render for ShareDashApp {
                 }),
                 cx.listener(|_, _, _, _| {
                     open_download_directory();
+                }),
+                cx.listener(|_, _, _, _| {
+                    let dir = super::transfer_log::directory();
+                    if let Err(e) = std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::process::Command::new("explorer").arg(dir).spawn()) {
+                        tracing::warn!("Could not open transfer logs: {e}");
+                    }
                 }),
             ),
         };
