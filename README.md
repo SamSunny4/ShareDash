@@ -8,6 +8,12 @@ ShareDash includes a native Windows desktop application built with Rust and GPUI
 
 [Desktop guide](DESKTOP_GUIDE.md) · [Architecture](HOW_IT_WORKS.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
+## A transfer using both connections
+
+![The Galaxy A56 sender shows separate USB and Wi-Fi progress rings while the Windows GUI shows the same incoming file.](assets/sharedash-transfer.png)
+
+A Galaxy A56 sent **1 GiB to Windows in 9.71 seconds**, averaging **110.6 MB/s (105.5 MiB/s)**. USB tethering carried 372 MiB and 5 GHz Wi-Fi Direct carried 652 MiB. The received file’s SHA-256 matched the original. The app screens show live rates partway through the transfer. [More benchmarks in both directions](#simultaneous-usb-tethering-and-wi-fi-direct-benchmarks)
+
 ## Capabilities
 
 | Area | Current implementation |
