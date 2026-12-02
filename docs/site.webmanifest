@@ -4,8 +4,8 @@
   "description": "Next-Generation Zero-LAN / Zero-Internet Multipath File Transfer Engine for Windows & Android aggregating USB and 5GHz Wi-Fi at 100+ MB/s.",
   "start_url": "/ShareDash/",
   "display": "standalone",
-  "background_color": "#090D13",
-  "theme_color": "#4399F5",
+  "background_color": "#101C2C",
+  "theme_color": "#101C2C",
   "icons": [
     {
       "src": "favicon.svg",

@@ -12,10 +12,10 @@
     "semantic_hash": "6025a1cd9e2a1320214cf83b0f488c00"
   },
   "android/app/src/main/java/com/sharedash/app/MainActivity.kt": {
-    "mtime": 1795936704.207405,
-    "seen": 1796202784.7826405,
-    "ast_hash": "38a103ed8613244dcd9d1bea23acdf94",
-    "semantic_hash": "38a103ed8613244dcd9d1bea23acdf94"
+    "mtime": 1796206482.1429486,
+    "seen": 1796216099.674649,
+    "ast_hash": "af6726fedd7d708508c11dbd4d20b881",
+    "semantic_hash": ""
   },
   "android/app/src/main/java/com/sharedash/app/ShareDashApplication.kt": {
     "mtime": 1786903183.9125223,
@@ -222,10 +222,10 @@
     "semantic_hash": "79a9a7497c140f22a56492bf72c2c9a2"
   },
   "docs/app.js": {
-    "mtime": 1794597108.622462,
-    "seen": 1796202784.7848077,
-    "ast_hash": "07e2505dd715d3ee4fd7be38ea4bffa9",
-    "semantic_hash": "07e2505dd715d3ee4fd7be38ea4bffa9"
+    "mtime": 1796213802.393307,
+    "seen": 1796216099.674761,
+    "ast_hash": "de6d48bb7bd697ef968d2ab0fd7df542",
+    "semantic_hash": ""
   },
   "scripts/benchmark_suite.py": {
     "mtime": 1787471761.5424092,
@@ -540,9 +540,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/release.yml": {
-    "mtime": 1787928886.3706973,
-    "seen": 1792294040.511831,
-    "ast_hash": "e7efb6f60ae00592cb197fc35090e0f4",
+    "mtime": 1796213469.0920742,
+    "seen": 1796216099.6749413,
+    "ast_hash": "ff32fb0e6c9228405538826b3c9fbbe5",
     "semantic_hash": ""
   },
   "CODE_OF_CONDUCT.md": {
@@ -558,21 +558,21 @@
     "semantic_hash": ""
   },
   "HOW_IT_WORKS.md": {
-    "mtime": 1795370912.237937,
-    "seen": 1795370925.983846,
-    "ast_hash": "272d64034ea04ab886c283bcce8fb69b",
+    "mtime": 1795610138.0547483,
+    "seen": 1796216099.6749494,
+    "ast_hash": "dd4f510614ef39ae1571c5e0a977645d",
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1795370912.2369747,
-    "seen": 1795370925.9838471,
-    "ast_hash": "c0fec31bdc9582c35f1a5b7f98fdb69d",
+    "mtime": 1796199083.692813,
+    "seen": 1796216099.6749513,
+    "ast_hash": "a3a651b798d4cb5693da2b157c05f17b",
     "semantic_hash": ""
   },
   "ROADMAP.md": {
-    "mtime": 1795370912.2395883,
-    "seen": 1795370925.9838488,
-    "ast_hash": "90f4faabcc817c5115cf73c4ea9393c2",
+    "mtime": 1795593303.8727424,
+    "seen": 1796216099.6749542,
+    "ast_hash": "f2f12025ffb3239e107150339ac69435",
     "semantic_hash": ""
   },
   "SECURITY.md": {
@@ -582,9 +582,9 @@
     "semantic_hash": ""
   },
   "docs/index.html": {
-    "mtime": 1794597503.3685436,
-    "seen": 1795370925.9838512,
-    "ast_hash": "a8c187bb4f9366200b20187a23d83fb9",
+    "mtime": 1796216055.0137687,
+    "seen": 1796216099.6749592,
+    "ast_hash": "ac929b823d93c663e5a2ddc72b248a33",
     "semantic_hash": ""
   },
   "docs/robots.txt": {
@@ -654,8 +654,8 @@
     "semantic_hash": "246568b8d5ca9f1aa2b9d95e87d455cf"
   },
   "src/gui/theme.rs": {
-    "mtime": 1796203933.6016264,
-    "seen": 1796204440.8975492,
+    "mtime": 1796206534.800304,
+    "seen": 1796216099.6748328,
     "ast_hash": "6cdd416df57d08165215f97f5c985a92",
     "semantic_hash": "6cdd416df57d08165215f97f5c985a92"
   },
@@ -684,9 +684,9 @@
     "semantic_hash": "7a582f8f0a482b872dada060701c1799"
   },
   "DESKTOP_GUIDE.md": {
-    "mtime": 1795370912.237937,
-    "seen": 1795370925.9838433,
-    "ast_hash": "c1fb843bf8291ff3403fa41cd520c7c1",
+    "mtime": 1795610138.0600667,
+    "seen": 1796216099.6749475,
+    "ast_hash": "83d09e2ca2d472dedfa4463ee8097818",
     "semantic_hash": ""
   },
   "android/app/src/main/java/com/sharedash/app/server/ChunkDecoding.kt": {
@@ -802,5 +802,77 @@
     "seen": 1796202784.7870953,
     "ast_hash": "09c76d4a63ff918b60a8496e4f3be343",
     "semantic_hash": "09c76d4a63ff918b60a8496e4f3be343"
+  },
+  "scripts/build_release.ps1": {
+    "mtime": 1796211340.9582832,
+    "seen": 1796216099.6747673,
+    "ast_hash": "75f41c2b36ea2790ff8d3974f45cb5e2",
+    "semantic_hash": ""
+  },
+  "output/pdf/ShareDash Windows.pdf": {
+    "mtime": 1795975437.5246427,
+    "seen": 1796216099.6749651,
+    "ast_hash": "364fd6828de0b43bf29d6d3d35c92da6",
+    "semantic_hash": ""
+  },
+  "assets/installer-small.png": {
+    "mtime": 1796201223.1581123,
+    "seen": 1796216099.6749694,
+    "ast_hash": "feabba3d3f05470a0b3491b295b6ded0",
+    "semantic_hash": ""
+  },
+  "assets/installer-wizard.png": {
+    "mtime": 1796203938.405196,
+    "seen": 1796216099.6749713,
+    "ast_hash": "3c473ff1760b6bab476f4409e54476ca",
+    "semantic_hash": ""
+  },
+  "assets/sharedash-mark.png": {
+    "mtime": 1796201222.8683324,
+    "seen": 1796216099.6749732,
+    "ast_hash": "122a3f46eba8cdf7c451188cf5027421",
+    "semantic_hash": ""
+  },
+  "assets/sharedash-transfer.png": {
+    "mtime": 1795971529.0577998,
+    "seen": 1796216099.6749747,
+    "ast_hash": "8a34e285b113d097fd418ec828d71e6b",
+    "semantic_hash": ""
+  },
+  "docs/screenshots/android-transfer.webp": {
+    "mtime": 1796213646.9999168,
+    "seen": 1796216099.6749804,
+    "ast_hash": "6fe3d86ee0c8400d4b4781c442bf7b10",
+    "semantic_hash": ""
+  },
+  "docs/screenshots/windows-devices.webp": {
+    "mtime": 1796213646.308453,
+    "seen": 1796216099.674982,
+    "ast_hash": "6d6f3b51a9910a8492dc5b1f1ffcb840",
+    "semantic_hash": ""
+  },
+  "docs/screenshots/windows-receive.webp": {
+    "mtime": 1796216055.4284518,
+    "seen": 1796216099.6749837,
+    "ast_hash": "39de9fd30e77c7268ec3b5fafe98f75d",
+    "semantic_hash": ""
+  },
+  "docs/screenshots/windows-send.webp": {
+    "mtime": 1796213645.772582,
+    "seen": 1796216099.6749852,
+    "ast_hash": "7b44bc3ef7cbc7681161e9c457cabe02",
+    "semantic_hash": ""
+  },
+  "output/previews/ShareDash sending.png": {
+    "mtime": 1795975483.1097765,
+    "seen": 1796216099.674987,
+    "ast_hash": "8bddcfea8d7bde891fb70f97d351f608",
+    "semantic_hash": ""
+  },
+  "output/previews/download.svg": {
+    "mtime": 1796203379.7750926,
+    "seen": 1796216099.6749887,
+    "ast_hash": "68eac97aaf5fed7dc26bf7d0e990b6ba",
+    "semantic_hash": ""
   }
 }

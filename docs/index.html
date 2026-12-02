@@ -19,7 +19,7 @@
   <meta property="og:url" content="https://samsunny4.github.io/ShareDash/">
   <meta property="og:title" content="ShareDash — Next-Gen Multipath File Transfer Engine">
   <meta property="og:description" content="Simultaneously aggregate USB Cable and 5GHz Wi-Fi for 100+ MB/s offline file transfer between Windows and Android. 100% routerless, zero-cloud.">
-  <meta property="og:image" content="https://samsunny4.github.io/ShareDash/favicon.svg">
+  <meta property="og:image" content="https://samsunny4.github.io/ShareDash/screenshots/windows-send.webp">
   <meta property="og:site_name" content="ShareDash">
   <meta property="og:locale" content="en_US">
 
@@ -28,13 +28,13 @@
   <meta name="twitter:url" content="https://samsunny4.github.io/ShareDash/">
   <meta name="twitter:title" content="ShareDash — 100+ MB/s Zero-LAN Multipath File Transfer">
   <meta name="twitter:description" content="Aggregate USB & 5GHz Wi-Fi simultaneously for 100+ MB/s. 100% offline, zero-router, zero-cloud. Rust + Android Native.">
-  <meta name="twitter:image" content="https://samsunny4.github.io/ShareDash/favicon.svg">
+  <meta name="twitter:image" content="https://samsunny4.github.io/ShareDash/screenshots/windows-send.webp">
 
   <!-- Favicon & Mobile Icons -->
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="apple-touch-icon" href="favicon.svg">
   <link rel="manifest" href="site.webmanifest">
-  <meta name="theme-color" content="#090D13">
+  <meta name="theme-color" content="#101C2C">
 
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -60,7 +60,6 @@
           "priceCurrency": "USD"
         },
         "description": "Next-Generation Zero-LAN / Zero-Internet Multipath File Transfer Engine aggregating USB and dedicated 5GHz/6GHz mobile hotspots simultaneously for 100+ MB/s transfer.",
-        "softwareVersion": "1.0.0",
         "downloadUrl": "https://github.com/SamSunny4/ShareDash/releases",
         "author": {
           "@type": "Person",
@@ -97,7 +96,7 @@
             "name": "How does simultaneous multipath transfer work in ShareDash?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "ShareDash splits large files into adaptive chunks (2MB to 64MB) and distributes them concurrently across multiple physical hardware transports (USB and 5GHz Wi-Fi) with 3 in-flight streaming workers per link. The receiving device writes chunks out-of-order into sparse disk files and verifies bit-level integrity using SHA-256."
+              "text": "ShareDash splits large files into chunks and sends them concurrently over available USB and Wi-Fi links. The receiver checks a CRC32 checksum and writes each chunk to its position in the destination file."
             }
           },
           {
@@ -135,13 +134,12 @@
       </a>
 
       <ul class="nav__links" id="navLinks">
+        <li><a href="#gui-demo">App demos</a></li>
         <li><a href="#overview">Overview</a></li>
         <li><a href="#simulator">Speed Calculator</a></li>
         <li><a href="#benchmarks">Benchmarks</a></li>
         <li><a href="#comparison">Comparison</a></li>
         <li><a href="#architecture">Architecture</a></li>
-        <li><a href="#cli-demo">Terminal CLI</a></li>
-        <li><a href="#download">Downloads</a></li>
         <li><a href="#faq">FAQ</a></li>
       </ul>
 
@@ -152,7 +150,7 @@
           <span class="nav__github-badge" id="ghStarsCount">MIT</span>
         </a>
         <a href="#download" class="nav__cta">Download</a>
-        <button id="mobileMenuBtn" class="nav__hamburger" aria-label="Toggle Navigation Menu">
+        <button id="mobileMenuBtn" class="nav__hamburger" aria-label="Toggle navigation menu" aria-controls="navLinks" aria-expanded="false">
           <span></span>
           <span></span>
           <span></span>
@@ -162,97 +160,146 @@
   </header>
 
   <main>
-    <!-- HERO -->
     <section class="hero" id="hero">
       <div class="container hero__grid">
         <div class="hero__content">
-          <div class="hero__eyebrow">
-            <span class="hero__eyebrow-dot"></span>
-            <span>ShareDash v1.0.0</span>
-          </div>
-
-          <h1 class="hero__title">
-            Break the Wi-Fi Barrier.
-          </h1>
-          <p class="hero__subtitle">
-            Aggregate <span class="hero__title-accent">USB + 5GHz</span> Simultaneously.
-          </p>
-
+          <h1 class="hero__title">Send files over <span class="hero__title-accent">USB and Wi-Fi</span></h1>
           <p class="hero__desc">
-            Transfer multi-gigabyte files between Windows and Android at <strong>100+ MB/s</strong>.
-            <strong>100% offline, zero-router, zero-cloud</strong>, with automatic peer handshake and bit-level SHA-256 verification.
+            Share files and folders directly between Windows and Android, even offline.
+            Use both connections at once for faster transfers on supported devices.
           </p>
 
           <div class="hero__actions">
-            <a href="https://github.com/SamSunny4/ShareDash/releases/latest" class="btn btn--primary btn--lg" id="heroWinDownload">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M0 3.449L9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-12.9-1.95"/></svg>
-              Download Windows (.exe)
-            </a>
-            <a href="https://github.com/SamSunny4/ShareDash/releases/latest" class="btn btn--green btn--lg" id="heroAndroidDownload">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M17.523 15.3414c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.551 0 .9993.4482.9993.9993.0001.5511-.4482.9997-.9993.9997m-11.046 0c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.5511 0 .9993.4482.9993.9993 0 .5511-.4482.9997-.9993.9997m11.4045-6.02l1.9973-3.4592a.416.416 0 00-.1521-.5676.416.416 0 00-.5676.1521l-2.0223 3.503C15.5902 8.4101 13.8533 8.125 12 8.125c-1.8533 0-3.5902.2851-5.1368.8247L4.8409 5.4467a.4161.4161 0 00-.5677-.1521.4157.4157 0 00-.1521.5676l1.9973 3.4592C2.6889 11.1867.3432 14.6589 0 18.761h24c-.3432-4.1021-2.6889-7.5743-6.1185-9.4396"/></svg>
-              Download Android (.apk)
-            </a>
-            <a href="https://github.com/SamSunny4/ShareDash" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--lg">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 2A10 10 0 0 0 2 12c0 4.42 2.87 8.17 6.84 9.5.5.08.66-.23.66-.5v-1.69c-2.77.6-3.36-1.34-3.36-1.34-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.87 1.52 2.34 1.07 2.91.83.1-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.92 0-1.11.38-2 1.03-2.71-.1-.25-.45-1.29.1-2.64 0 0 .84-.27 2.75 1.02.79-.22 1.65-.33 2.5-.33.85 0 1.71.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.35.2 2.39.1 2.64.65.71 1.03 1.6 1.03 2.71 0 3.82-2.34 4.66-4.57 4.91.36.31.69.92.69 1.85V21c0 .27.16.59.67.5C19.14 20.16 22 16.42 22 12A10 10 0 0 0 12 2z"/></svg>
-              GitHub
-            </a>
+            <a href="#download" class="btn btn--primary btn--lg">Download ShareDash</a>
+            <a href="#gui-demo" class="btn btn--secondary btn--lg">Explore the apps</a>
           </div>
 
           <div class="hero__specs">
             <div class="hero__spec">
               <span class="hero__spec-value">100+ MB/s</span>
-              <span class="hero__spec-label">Line transfer speed</span>
+              <span class="hero__spec-label">Measured peak transfer speed</span>
             </div>
             <div class="hero__spec">
               <span class="hero__spec-value">Zero LAN</span>
-              <span class="hero__spec-label">100% offline direct P2P</span>
-            </div>
-            <div class="hero__spec">
-              <span class="hero__spec-value">AES-256-GCM</span>
-              <span class="hero__spec-label">SHA-256 verified integrity</span>
+              <span class="hero__spec-label">Direct, offline transfers</span>
             </div>
           </div>
         </div>
 
-        <!-- Hero Visual: Product Demo -->
-        <div class="hero-demo">
-          <div class="hero-demo__header">
-            <div class="hero-demo__dots">
-              <span class="hero-demo__dot hero-demo__dot--red"></span>
-              <span class="hero-demo__dot hero-demo__dot--yellow"></span>
-              <span class="hero-demo__dot hero-demo__dot--green"></span>
-            </div>
-            <span class="hero-demo__title">ShareDash — Multipath Transfer</span>
-            <div class="hero-demo__status">
-              <span class="hero-demo__status-dot"></span>
-              <span>Active</span>
-            </div>
+        <figure class="hero-preview">
+          <img src="screenshots/windows-send.webp" width="1102" height="452" fetchpriority="high"
+               alt="ShareDash for Windows in the Standard theme, showing Send, Receive, and Devices in the sidebar and file and folder buttons on the Send screen.">
+          <figcaption>ShareDash for Windows · Standard theme</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section downloads" id="download" aria-labelledby="download-title">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title" id="download-title">Download ShareDash</h2>
+          <p class="section-desc">Get the latest release for Windows or Android.</p>
+        </div>
+
+        <svg width="0" height="0" class="download-logos" aria-hidden="true">
+          <symbol id="download-logo-windows" viewBox="0 0 24 24">
+            <path d="M0 0h11v11H0zM13 0h11v11H13zM0 13h11v11H0zM13 13h11v11H13z"/>
+          </symbol>
+          <symbol id="download-logo-android" viewBox="0 4 24 16">
+            <path d="M17.523 15.3414c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.551 0 .9997.4482.9997.9993s-.4487.9997-.9997.9997m-11.046 0c-.5511 0-.9997-.4486-.9997-.9997s.4486-.9993.9997-.9993c.551 0 .9993.4482.9993.9993s-.4482.9997-.9993.9997m11.4045-6.02 1.9973-3.4592a.416.416 0 0 0-.7197-.4159l-2.0223 3.503C15.5902 8.4101 13.8533 8.125 12 8.125s-3.5902.2851-5.1368.8247L4.8409 5.4467a.416.416 0 0 0-.7197.4159l1.9973 3.4592C2.6889 11.1867.3432 14.6589 0 18.761h24c-.3432-4.1021-2.6889-7.5743-6.1185-9.4396"/>
+          </symbol>
+        </svg>
+        <div class="download-grid">
+          <article class="download-card">
+            <svg class="download-card__logo" viewBox="0 0 24 24" aria-hidden="true"><use href="#download-logo-windows"/></svg>
+            <span class="download-card__platform">Windows 10 / 11 · x64</span>
+            <h3>Windows Setup</h3>
+            <p>Install the desktop app with a Start menu shortcut and options for File Explorer sharing and firewall rules.</p>
+            <a href="https://github.com/SamSunny4/ShareDash/releases/latest/download/ShareDash-Setup.exe" class="btn btn--primary btn--md btn--block">
+              Download Setup (.exe)
+            </a>
+          </article>
+
+          <article class="download-card">
+            <svg class="download-card__logo" viewBox="0 0 24 24" aria-hidden="true"><use href="#download-logo-windows"/></svg>
+            <span class="download-card__platform">Windows 10 / 11 · x64</span>
+            <h3>Windows Portable</h3>
+            <p>Run the desktop app directly from the executable, with no installation required.</p>
+            <a href="https://github.com/SamSunny4/ShareDash/releases/latest/download/ShareDash-Portable-GUI.exe" class="btn btn--secondary btn--md btn--block">
+              Download Portable (.exe)
+            </a>
+          </article>
+
+          <article class="download-card download-card--android">
+            <svg class="download-card__logo" viewBox="0 0 24 24" aria-hidden="true"><use href="#download-logo-android"/></svg>
+            <span class="download-card__platform">Android 8.0+</span>
+            <h3>Android App</h3>
+            <p>Send files from ShareDash or from the Android share menu, and receive files from a nearby device.</p>
+            <a href="https://github.com/SamSunny4/ShareDash/releases/latest/download/ShareDash.apk" class="btn download-card__button--android btn--md btn--block">
+              Download Android (.apk)
+            </a>
+          </article>
+        </div>
+
+        <p class="download-links">
+          <a href="https://github.com/SamSunny4/ShareDash/releases/latest">Release notes</a>
+          <a href="https://github.com/SamSunny4/ShareDash#build-and-run-the-desktop-app">Build from source</a>
+        </p>
+      </div>
+    </section>
+
+    <section class="section section--alt" id="gui-demo" aria-labelledby="gui-demo-title">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title" id="gui-demo-title">See ShareDash in action</h2>
+          <p class="section-desc">Walk through the Windows app or see what a transfer looks like on Android.</p>
+        </div>
+
+        <div class="demo">
+          <div class="demo__tabs" role="tablist" aria-label="ShareDash app demos" hidden>
+            <button class="demo__tab" type="button" role="tab" id="demo-tab-connect" aria-controls="demo-connect" aria-selected="true">Connect</button>
+            <button class="demo__tab" type="button" role="tab" id="demo-tab-send" aria-controls="demo-send" aria-selected="false" tabindex="-1">Send</button>
+            <button class="demo__tab" type="button" role="tab" id="demo-tab-receive" aria-controls="demo-receive" aria-selected="false" tabindex="-1">Receive</button>
+            <button class="demo__tab" type="button" role="tab" id="demo-tab-android" aria-controls="demo-android" aria-selected="false" tabindex="-1">Android</button>
           </div>
 
-          <div class="hero-demo__canvas-wrap">
-            <canvas id="multipathCanvas" width="560" height="300" aria-label="Multipath data flow visualizer showing USB and Wi-Fi transfer paths"></canvas>
-          </div>
+          <article class="demo__panel" id="demo-connect">
+            <div class="demo__copy">
+              <h3>Connect a device</h3>
+              <p>Select <strong>Connect device</strong> to open Devices. Set up a phone over USB or Wi-Fi, or choose <strong>Connect another PC</strong>.</p>
+            </div>
+            <img class="demo__screenshot" src="screenshots/windows-devices.webp" width="1102" height="452" loading="lazy" decoding="async"
+                 alt="Windows Devices screen with USB, Wi-Fi and pairing status, plus controls to set up a phone or connect another PC.">
+          </article>
 
-          <div class="hero-demo__gauges">
-            <div class="gauge">
-              <div class="gauge__label">USB</div>
-              <div class="gauge__value gauge__value--blue" id="usbRateVal">54.2 MB/s</div>
-              <div class="gauge__bar"><div class="gauge__bar-fill gauge__bar-fill--blue" style="width: 52.7%;"></div></div>
-              <span class="gauge__sub">52.7% load · ADB / RNDIS</span>
+          <article class="demo__panel" id="demo-send">
+            <div class="demo__copy">
+              <h3>Send a file or folder</h3>
+              <p>Drop a file or folder onto the <strong>Send</strong> screen, or pick one with <strong>Choose file</strong> or <strong>Choose folder</strong>. Once connected, pick a connection mode and select <strong>Send</strong>.</p>
             </div>
-            <div class="gauge">
-              <div class="gauge__label">Phone 5GHz Wi-Fi</div>
-              <div class="gauge__value gauge__value--green" id="wifiRateVal">48.6 MB/s</div>
-              <div class="gauge__bar"><div class="gauge__bar-fill gauge__bar-fill--green" style="width: 47.3%;"></div></div>
-              <span class="gauge__sub">47.3% load · Direct AP</span>
+            <img class="demo__screenshot" src="screenshots/windows-send.webp" width="1102" height="452" loading="lazy" decoding="async"
+                 alt="Windows Send screen showing the drop area and separate buttons to choose a file or folder.">
+          </article>
+
+          <article class="demo__panel" id="demo-receive">
+            <div class="demo__copy">
+              <h3>Receive files on Windows</h3>
+              <p>Open <strong>Receive</strong> to check that the PC is ready. This screen shows incoming transfer progress and lets you open the folder where files are saved.</p>
             </div>
-            <div class="gauge">
-              <div class="gauge__label">Aggregated Throughput</div>
-              <div class="gauge__value gauge__value--white" id="totalRateVal">102.8 MB/s</div>
-              <div class="gauge__bar"><div class="gauge__bar-fill gauge__bar-fill--white" style="width: 100%;"></div></div>
-              <span class="gauge__sub">SHA-256 verified · zero corruption</span>
+            <img class="demo__screenshot" src="screenshots/windows-receive.webp" width="1102" height="452" loading="lazy" decoding="async"
+                 alt="Windows Receive screen showing Ready to receive and an Open folder button.">
+          </article>
+
+          <article class="demo__panel" id="demo-android">
+            <div class="demo__copy">
+              <h3>Follow an Android transfer</h3>
+              <p>The <strong>Transfer</strong> screen shows progress, speed, and how much data went over USB and Wi-Fi during a send to Windows.</p>
             </div>
-          </div>
+            <div class="demo__phone">
+              <img class="demo__screenshot" src="screenshots/android-transfer.webp" width="520" height="1127" loading="lazy" decoding="async"
+                   alt="An active ShareDash transfer on Android showing 62.83 percent complete, two progress rings, and a USB and Wi-Fi breakdown.">
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -310,11 +357,11 @@
             <div class="feature__icon feature__icon--green">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
             </div>
-            <h3 class="feature__title">Cryptographic Verification</h3>
-            <p class="feature__desc">Every frame guarded with CRC32, every chunk verified against SHA-256 hashes, streams secured with AES-256-GCM authenticated encryption.</p>
+            <h3 class="feature__title">Chunk Integrity Checks</h3>
+            <p class="feature__desc">The receiver checks CRC32 to detect corruption and writes each chunk directly to its position in the destination file.</p>
             <div class="feature__metric">
-              <span class="feature__metric-value feature__metric-value--green">100%</span>
-              <span class="feature__metric-label">Bit-verified integrity</span>
+              <span class="feature__metric-value feature__metric-value--green">CRC32</span>
+              <span class="feature__metric-label">Checked per chunk</span>
             </div>
           </article>
 
@@ -332,13 +379,12 @@
 
           <article class="feature">
             <div class="feature__icon feature__icon--green">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="13" rx="2"></rect><path d="M8 21h8m-4-4v4"></path></svg>
             </div>
-            <h3 class="feature__title">Interactive ANSI CLI</h3>
-            <p class="feature__desc">Terminal wizard with hardware inspection, Wi-Fi Direct &amp; UDP radar scanners, live multi-channel speedometers, and transfer telemetry.</p>
+            <h3 class="feature__title">Native apps</h3>
+            <p class="feature__desc">Connect nearby devices, select files and folders, and track live progress on each connection.</p>
             <div class="feature__metric">
-              <span class="feature__metric-value feature__metric-value--green">Pure Rust</span>
-              <span class="feature__metric-label">Zero runtime overhead</span>
+              <a class="feature__metric-label" href="#gui-demo">Explore the app demos</a>
             </div>
           </article>
         </div>
@@ -665,7 +711,7 @@
                 <ul class="arch-node__list">
                   <li>Dynamic work-stealing scheduler</li>
                   <li>High-throughput chunker (2–64 MB)</li>
-                  <li>AES-256-GCM stream encryptor</li>
+                  <li>CRC32 checksums for file chunks</li>
                   <li>Zero-LAN UDP radar &amp; beacon listener</li>
                 </ul>
               </div>
@@ -692,7 +738,7 @@
                   <li>Concurrent NIO FileChannel writer</li>
                   <li>UDP discovery &amp; 5GHz hotspot daemon</li>
                   <li>Android system share sheet target</li>
-                  <li>BLAKE3 / SHA-256 chunk verifier</li>
+                  <li>CRC32 chunk verification</li>
                 </ul>
               </div>
             </div>
@@ -754,149 +800,6 @@
       </div>
     </section>
 
-    <!-- TERMINAL CLI -->
-    <section class="section" id="cli-demo">
-      <div class="container">
-        <div class="section-header section-header--center reveal">
-          <span class="section-label">Terminal CLI</span>
-          <h2 class="section-title">Built for power users</h2>
-          <p class="section-desc">
-            An interactive ANSI terminal interface built into the Windows release binary.
-          </p>
-        </div>
-
-        <div class="terminal reveal">
-          <div class="terminal__titlebar">
-            <div class="hero-demo__dots">
-              <span class="hero-demo__dot hero-demo__dot--red"></span>
-              <span class="hero-demo__dot hero-demo__dot--yellow"></span>
-              <span class="hero-demo__dot hero-demo__dot--green"></span>
-            </div>
-            <div class="terminal__tabs">
-              <button class="terminal__tab active" data-cli="wizard">Auto-Connect</button>
-              <button class="terminal__tab" data-cli="transfer">Live Transfer</button>
-              <button class="terminal__tab" data-cli="receiver">Receiver</button>
-              <button class="terminal__tab" data-cli="tests">Test Suite</button>
-            </div>
-          </div>
-
-          <div class="terminal__body" id="cliOutputBody">
-            <pre class="cli-view active" id="cli-wizard"><span class="c-blue">  ShareDash Connection Wizard v1.0.0</span>
-  ─────────────────────────────────────────────────────────
-  <span class="c-green">[+]</span> Scanning physical hardware interfaces...
-  <span class="c-sky">[i]</span> USB Cable:     <span class="c-bold">Connected (ADB tcp:54325 forwarded)</span>
-  <span class="c-sky">[i]</span> Wi-Fi Direct:  <span class="c-bold">Listening for UDP discovery beacons...</span>
-  <span class="c-green">[✔] Found target: Pixel 8 Pro (192.168.49.1:54321)</span>
-  <span class="c-yellow">[⚡] Negotiating 5GHz SoftAP credentials via Direct P2P...</span>
-  <span class="c-green">[✔] Phone 5GHz AP active: DIRECT-ShareDash-9281 (192.168.49.1)</span>
-  <span class="c-green">[✔] Windows Wi-Fi auto-associated in 1.2 seconds</span>
-  <span class="c-purple">[★] Performing 3-Way Cryptographic Handshake (PIN: 849-219)...</span>
-  <span class="c-green">[✔] Ephemeral AES-256-GCM Session Key Established!</span>
-  ─────────────────────────────────────────────────────────
-  <span class="c-bold">READY TO STREAM. Press [ENTER] to select file to transmit.</span></pre>
-
-            <pre class="cli-view" id="cli-transfer"><span class="c-blue">  Streaming: Marco.2024.1080p.SLIV.WEB-DL.D... (2.80 GB)</span>
-  ─────────────────────────────────────────────────────────
-  <span class="c-blue">[USB Cable]</span>   ████████████████████████░░░░░░░░░░  54.2 MB/s (52.7%)
-  <span class="c-green">[5GHz Wi-Fi]</span>  ██████████████████████░░░░░░░░░░░░  48.6 MB/s (47.3%)
-  ─────────────────────────────────────────────────────────
-  <span class="c-bold">[AGGREGATE]</span>   ████████████████████████████████░░  <span class="c-bold c-blue">102.8 MB/s</span>
-  <span class="c-muted">Chunks: 88/88 (100%) · Elapsed: 27.2s · ETA: 0.0s</span>
-  <span class="c-green">[✔] SHA-256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855</span>
-  <span class="c-bold c-green">✓ TRANSFER SUCCESSFUL — bit-level integrity confirmed.</span></pre>
-
-            <pre class="cli-view" id="cli-receiver"><span class="c-blue">  ShareDash Standalone Background Receiver</span>
-  ─────────────────────────────────────────────────────────
-  <span class="c-green">[+]</span> Listening on 0.0.0.0:54321 (TCP Multi-Channel)
-  <span class="c-sky">[i]</span> Storage Target: C:\Users\SamSunny\Downloads\ShareDash\
-  <span class="c-sky">[i]</span> Sparse File Pre-allocation: <span class="c-green">ENABLED</span>
-  <span class="c-yellow">[⚡] Incoming connection from 192.168.49.1 (Phone Wi-Fi)</span>
-  <span class="c-yellow">[⚡] Incoming connection from 127.0.0.1:54325 (USB)</span>
-  <span class="c-green">[✔] Multipath aggregation session initialized</span></pre>
-
-            <pre class="cli-view" id="cli-tests"><span class="c-blue">  $ cargo test --lib --release</span>
-  ─────────────────────────────────────────────────────────
-  running 5 tests
-  test protocol::tests::test_crc32_frame_validation ... <span class="c-green">ok</span>
-  test protocol::tests::test_aes_256_gcm_chunk_encryption ... <span class="c-green">ok</span>
-  test storage::tests::test_sparse_writer_out_of_order ... <span class="c-green">ok</span>
-  test scheduler::tests::test_dynamic_work_stealing ... <span class="c-green">ok</span>
-  test hotspot::tests::test_usb_rndis_adapter_isolation ... <span class="c-green">ok</span>
-
-  <span class="c-bold c-green">test result: ok. 5 passed; 0 failed; 0 ignored</span></pre>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- DOWNLOADS -->
-    <section class="section section--alt" id="download">
-      <div class="container">
-        <div class="section-header section-header--center reveal">
-          <span class="section-label">Downloads</span>
-          <h2 class="section-title">Get started</h2>
-          <p class="section-desc">
-            Pre-built binaries for Windows and Android, or compile from source with Rust and Gradle.
-          </p>
-        </div>
-
-        <div class="download-grid reveal">
-          <div class="download-card">
-            <div class="download-card__icon">
-              <svg viewBox="0 0 24 24" width="36" height="36" fill="#4399F5"><path d="M0 3.449L9.75 2.1v9.451H0m10.949-9.602L24 0v11.4H10.949M0 12.6h9.75v9.451L0 20.699M10.949 12.6H24V24l-12.9-1.95"/></svg>
-            </div>
-            <h3>Windows Desktop</h3>
-            <p>Portable release executable with embedded CLI wizard, Wi-Fi Direct manager, and multipath streaming engine.</p>
-            <div class="download-card__meta">
-              <span>Version: <strong>1.0.0</strong></span>
-              <span>Size: <strong>~11 MB</strong></span>
-              <span>OS: <strong>Win 10/11 (x64)</strong></span>
-            </div>
-            <a href="https://github.com/SamSunny4/ShareDash/releases/latest" class="btn btn--primary btn--md btn--block">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              Download sharedash.exe
-            </a>
-          </div>
-
-          <div class="download-card">
-            <div class="download-card__icon">
-              <svg viewBox="0 0 24 24" width="36" height="36" fill="#35C995"><path d="M17.523 15.3414c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.551 0 .9993.4482.9993.9993.0001.5511-.4482.9997-.9993.9997m-11.046 0c-.5511 0-.9993-.4486-.9993-.9997s.4482-.9993.9993-.9993c.5511 0 .9993.4482.9993.9993 0 .5511-.4482.9997-.9993.9997m11.4045-6.02l1.9973-3.4592a.416.416 0 00-.1521-.5676.416.416 0 00-.5676.1521l-2.0223 3.503C15.5902 8.4101 13.8533 8.125 12 8.125c-1.8533 0-3.5902.2851-5.1368.8247L4.8409 5.4467a.4161.4161 0 00-.5677-.1521.4157.4157 0 00-.1521.5676l1.9973 3.4592C2.6889 11.1867.3432 14.6589 0 18.761h24c-.3432-4.1021-2.6889-7.5743-6.1185-9.4396"/></svg>
-            </div>
-            <h3>Android Companion</h3>
-            <p>Native Jetpack Compose companion with share sheet target, concurrent NIO file receiver, and 5GHz SoftAP daemon.</p>
-            <div class="download-card__meta">
-              <span>Version: <strong>1.0.0</strong></span>
-              <span>Size: <strong>~17 MB</strong></span>
-              <span>Requires: <strong>Android 8.0+</strong></span>
-            </div>
-            <a href="https://github.com/SamSunny4/ShareDash/releases/latest" class="btn btn--green btn--md btn--block">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-              Download ShareDash.apk
-            </a>
-          </div>
-
-          <div class="download-card">
-            <div class="download-card__icon">
-              <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="#9AA9BA" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"></path></svg>
-            </div>
-            <h3>Build From Source</h3>
-            <p>Compile the Rust binary or Android APK directly from source using Cargo and Gradle.</p>
-            <div class="code-copy">
-              <code>git clone https://github.com/SamSunny4/ShareDash.git
-cd ShareDash
-cargo run --release</code>
-              <button class="code-copy__btn" data-copy="git clone https://github.com/SamSunny4/ShareDash.git && cd ShareDash && cargo run --release" title="Copy command" aria-label="Copy build command">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-              </button>
-            </div>
-            <a href="https://github.com/SamSunny4/ShareDash" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--md btn--block">
-              View Source on GitHub
-            </a>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <!-- FAQ -->
     <section class="section" id="faq">
       <div class="container">
@@ -933,7 +836,7 @@ cargo run --release</code>
               <svg class="faq__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
             <div class="faq__answer">
-              <p>ShareDash assigns each chunk an index, byte offset, and individual cryptographic hash. The receiver uses Java NIO <code>FileChannel</code> to write chunks directly into their exact byte positions on disk regardless of arrival order. Once all chunks arrive, the master SHA-256 hash is computed and verified.</p>
+              <p>ShareDash includes a byte offset and CRC32 checksum with each chunk. The receiver checks for corruption and writes the chunk at the specified offset, so chunks can arrive in any order.</p>
             </div>
           </div>
 
@@ -949,11 +852,11 @@ cargo run --release</code>
 
           <div class="faq__item">
             <button class="faq__question" aria-expanded="false">
-              <span>Is my data encrypted and private?</span>
+              <span>What protects my transfers?</span>
               <svg class="faq__chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
             <div class="faq__answer">
-              <p>Yes. All communication is protected with authenticated <strong>AES-256-GCM</strong> encryption using an ephemeral session key derived during the 3-way pairing handshake. No telemetry, account registrations, or third-party servers exist.</p>
+              <p>ShareDash transfers files directly between devices without an account or cloud relay. The desktop app sends file chunks over unencrypted HTTP. See the <a href="https://github.com/SamSunny4/ShareDash/blob/main/SECURITY.md">security policy</a> for details.</p>
             </div>
           </div>
         </div>
@@ -968,7 +871,7 @@ cargo run --release</code>
           Open source, free forever, licensed under MIT. No internet, no routers, no cloud accounts.
         </p>
         <div class="cta__buttons">
-          <a href="https://github.com/SamSunny4/ShareDash/releases/latest" class="btn btn--primary btn--lg">
+          <a href="#download" class="btn btn--primary btn--lg">
             Download ShareDash
           </a>
           <a href="https://github.com/SamSunny4/ShareDash" target="_blank" rel="noopener noreferrer" class="btn btn--secondary btn--lg">
@@ -1004,6 +907,8 @@ cargo run --release</code>
         <div class="footer__col">
           <h4>Navigation</h4>
           <ul>
+            <li><a href="#gui-demo">App demos</a></li>
+            <li><a href="#download">Downloads</a></li>
             <li><a href="#overview">Overview</a></li>
             <li><a href="#simulator">Speed Calculator</a></li>
             <li><a href="#benchmarks">Benchmarks</a></li>

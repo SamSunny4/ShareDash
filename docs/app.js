@@ -7,11 +7,9 @@ document.addEventListener('DOMContentLoaded', () => {
   initNavbar();
   initSpeedCalculator();
   initArchitectureTabs();
-  initTerminalTabs();
+  initDemoTabs();
   initFaqAccordion();
-  initCopyButtons();
   initGitHubStars();
-  initMultipathCanvas();
   initScrollReveal();
 });
 
@@ -187,22 +185,56 @@ function initArchitectureTabs() {
 }
 
 /* ==========================================================================
-   4. Terminal CLI Tabs
+   4. App Demo Tabs
    ========================================================================== */
-function initTerminalTabs() {
-  const tabs = document.querySelectorAll('.terminal__tab');
-  const views = document.querySelectorAll('.cli-view');
+function initDemoTabs() {
+  const tabList = document.querySelector('.demo__tabs');
+  const tabs = Array.from(tabList.querySelectorAll('[role="tab"]'));
+  const panels = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')));
 
-  tabs.forEach(tab => {
-    tab.addEventListener('click', () => {
-      const targetId = `cli-${tab.getAttribute('data-cli')}`;
-      tabs.forEach(t => t.classList.remove('active'));
-      views.forEach(v => v.classList.remove('active'));
-      tab.classList.add('active');
-      const target = document.getElementById(targetId);
-      if (target) target.classList.add('active');
+  function selectTab(index) {
+    tabs.forEach((tab, tabIndex) => {
+      const selected = tabIndex === index;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      panels[tabIndex].hidden = !selected;
+    });
+  }
+
+  tabs.forEach((tab, index) => {
+    const panel = panels[index];
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', tab.id);
+    panel.tabIndex = 0;
+
+    tab.addEventListener('click', () => selectTab(index));
+    tab.addEventListener('keydown', event => {
+      let nextIndex;
+      switch (event.key) {
+        case 'ArrowLeft':
+          nextIndex = (index - 1 + tabs.length) % tabs.length;
+          break;
+        case 'ArrowRight':
+          nextIndex = (index + 1) % tabs.length;
+          break;
+        case 'Home':
+          nextIndex = 0;
+          break;
+        case 'End':
+          nextIndex = tabs.length - 1;
+          break;
+        default:
+          return;
+      }
+
+      event.preventDefault();
+      selectTab(nextIndex);
+      tabs[nextIndex].focus();
     });
   });
+
+  selectTab(0);
+  tabList.hidden = false;
 }
 
 /* ==========================================================================
@@ -230,52 +262,7 @@ function initFaqAccordion() {
 }
 
 /* ==========================================================================
-   6. Copy to Clipboard
-   ========================================================================== */
-function initCopyButtons() {
-  document.querySelectorAll('.code-copy__btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const text = btn.getAttribute('data-copy');
-      if (!text) return;
-
-      const setSuccess = () => {
-        const svg = btn.querySelector('svg');
-        if (svg) {
-          const original = svg.innerHTML;
-          svg.innerHTML = '<polyline points="20 6 9 17 4 12" fill="none" stroke="#35C995" stroke-width="2"></polyline>';
-          setTimeout(() => { svg.innerHTML = original; }, 2000);
-        }
-      };
-
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(setSuccess).catch(() => {
-          fallbackCopy(text, setSuccess);
-        });
-      } else {
-        fallbackCopy(text, setSuccess);
-      }
-    });
-  });
-}
-
-function fallbackCopy(text, onSuccess) {
-  const textarea = document.createElement('textarea');
-  textarea.value = text;
-  textarea.style.position = 'fixed';
-  textarea.style.opacity = '0';
-  document.body.appendChild(textarea);
-  textarea.select();
-  try {
-    const successful = document.execCommand('copy');
-    if (successful && onSuccess) onSuccess();
-  } catch (err) {
-    console.error('Fallback copy failed: ', err);
-  }
-  document.body.removeChild(textarea);
-}
-
-/* ==========================================================================
-   7. GitHub Stars
+   6. GitHub Stars
    ========================================================================== */
 function initGitHubStars() {
   const badge = document.getElementById('ghStarsCount');
@@ -297,11 +284,11 @@ function initGitHubStars() {
 }
 
 /* ==========================================================================
-   8. Scroll Reveal
+   7. Scroll Reveal
    ========================================================================== */
 function initScrollReveal() {
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (prefersReducedMotion) return;
+  if (prefersReducedMotion || !('IntersectionObserver' in window)) return;
 
   const elements = document.querySelectorAll('.reveal');
   if (!elements.length) return;
@@ -318,217 +305,6 @@ function initScrollReveal() {
     rootMargin: '0px 0px -40px 0px'
   });
 
+  document.documentElement.classList.add('has-scroll-reveal');
   elements.forEach(el => observer.observe(el));
-}
-
-/* ==========================================================================
-   9. Multipath Canvas Visualizer
-   ========================================================================== */
-function initMultipathCanvas() {
-  const canvas = document.getElementById('multipathCanvas');
-  if (!canvas) return;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const usbValEl = document.getElementById('usbRateVal');
-  const wifiValEl = document.getElementById('wifiRateVal');
-  const totalValEl = document.getElementById('totalRateVal');
-
-  let width = canvas.width;
-  let height = canvas.height;
-
-  const BLUE = '#4399F5';
-  const GREEN = '#35C995';
-  const SKY = '#60a5fa';
-
-  // Particles
-  const usbParticles = [];
-  const wifiParticles = [];
-
-  for (let i = 0; i < 22; i++) {
-    usbParticles.push({
-      progress: Math.random(),
-      speed: 0.005 + Math.random() * 0.003,
-      size: 2 + Math.random() * 1.5,
-      opacity: 0.5 + Math.random() * 0.5
-    });
-  }
-
-  for (let i = 0; i < 28; i++) {
-    wifiParticles.push({
-      progress: Math.random(),
-      speed: 0.006 + Math.random() * 0.004,
-      size: 2 + Math.random() * 1.5,
-      opacity: 0.5 + Math.random() * 0.5
-    });
-  }
-
-  let lastTime = performance.now();
-  let jitterTimer = 0;
-
-  // Check reduced motion
-  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (prefersReducedMotion) {
-    // Draw a static frame
-    drawStaticFrame();
-    return;
-  }
-
-  function drawStaticFrame() {
-    ctx.clearRect(0, 0, width, height);
-    const pcX = 70, pcY = height / 2;
-    const andX = width - 70, andY = height / 2;
-    const usbY = height / 2 - 50;
-    const wifiY = height / 2 + 50;
-
-    // Tracks
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(67, 153, 245, 0.3)';
-    ctx.beginPath();
-    ctx.moveTo(pcX + 30, pcY);
-    ctx.bezierCurveTo(pcX + 100, usbY, andX - 100, usbY, andX - 30, andY);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(53, 201, 149, 0.3)';
-    ctx.beginPath();
-    ctx.moveTo(pcX + 30, pcY);
-    ctx.bezierCurveTo(pcX + 100, wifiY, andX - 100, wifiY, andX - 30, andY);
-    ctx.stroke();
-
-    // Labels
-    ctx.font = '500 10px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = BLUE;
-    ctx.fillText('USB', width / 2, usbY - 8);
-    ctx.fillStyle = GREEN;
-    ctx.fillText('Phone 5GHz Wi-Fi', width / 2, wifiY + 18);
-
-    // Nodes
-    drawNode(ctx, pcX, pcY, 'Windows PC', BLUE);
-    drawNode(ctx, andX, andY, 'Android', GREEN);
-  }
-
-  function render(now) {
-    const dt = (now - lastTime) / 1000;
-    lastTime = now;
-
-    // Throughput jitter every ~1s (100+ MB/s aggregate)
-    jitterTimer += dt;
-    if (jitterTimer >= 1.0) {
-      jitterTimer = 0;
-      const usbRate = 53.8 + Math.random() * 0.8;
-      const wifiRate = 48.2 + Math.random() * 0.7;
-      const total = (usbRate + wifiRate).toFixed(1);
-      if (usbValEl) usbValEl.textContent = `${usbRate.toFixed(1)} MB/s`;
-      if (wifiValEl) wifiValEl.textContent = `${wifiRate.toFixed(1)} MB/s`;
-      if (totalValEl) totalValEl.textContent = `${total} MB/s`;
-    }
-
-    ctx.clearRect(0, 0, width, height);
-
-    const pcX = 70, pcY = height / 2;
-    const andX = width - 70, andY = height / 2;
-    const usbY = height / 2 - 50;
-    const wifiY = height / 2 + 50;
-
-    // Draw tracks
-    ctx.lineWidth = 2;
-
-    ctx.strokeStyle = 'rgba(67, 153, 245, 0.15)';
-    ctx.beginPath();
-    ctx.moveTo(pcX + 30, pcY);
-    ctx.bezierCurveTo(pcX + 100, usbY, andX - 100, usbY, andX - 30, andY);
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(53, 201, 149, 0.15)';
-    ctx.beginPath();
-    ctx.moveTo(pcX + 30, pcY);
-    ctx.bezierCurveTo(pcX + 100, wifiY, andX - 100, wifiY, andX - 30, andY);
-    ctx.stroke();
-
-    // USB particles
-    usbParticles.forEach(p => {
-      p.progress += p.speed;
-      if (p.progress > 1) p.progress = 0;
-      const t = p.progress;
-      const p0 = { x: pcX + 30, y: pcY };
-      const p1 = { x: pcX + 100, y: usbY };
-      const p2 = { x: andX - 100, y: usbY };
-      const p3 = { x: andX - 30, y: andY };
-      const cx = bezier(t, p0.x, p1.x, p2.x, p3.x);
-      const cy = bezier(t, p0.y, p1.y, p2.y, p3.y);
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, p.size, 0, Math.PI * 2);
-      ctx.fillStyle = BLUE;
-      ctx.globalAlpha = p.opacity;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    });
-
-    // Wi-Fi particles
-    wifiParticles.forEach(p => {
-      p.progress += p.speed;
-      if (p.progress > 1) p.progress = 0;
-      const t = p.progress;
-      const p0 = { x: pcX + 30, y: pcY };
-      const p1 = { x: pcX + 100, y: wifiY };
-      const p2 = { x: andX - 100, y: wifiY };
-      const p3 = { x: andX - 30, y: andY };
-      const cx = bezier(t, p0.x, p1.x, p2.x, p3.x);
-      const cy = bezier(t, p0.y, p1.y, p2.y, p3.y);
-
-      ctx.beginPath();
-      ctx.arc(cx, cy, p.size, 0, Math.PI * 2);
-      ctx.fillStyle = GREEN;
-      ctx.globalAlpha = p.opacity;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    });
-
-    // Labels
-    ctx.font = '500 10px Inter, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillStyle = BLUE;
-    ctx.fillText('USB', width / 2, usbY - 8);
-    ctx.fillStyle = GREEN;
-    ctx.fillText('Phone 5GHz Wi-Fi', width / 2, wifiY + 18);
-
-    // Device nodes
-    drawNode(ctx, pcX, pcY, 'Windows PC', BLUE);
-    drawNode(ctx, andX, andY, 'Android', GREEN);
-
-    requestAnimationFrame(render);
-  }
-
-  function bezier(t, p0, p1, p2, p3) {
-    const mt = 1 - t;
-    return mt * mt * mt * p0 + 3 * mt * mt * t * p1 + 3 * mt * t * t * p2 + t * t * t * p3;
-  }
-
-  function drawNode(context, x, y, label, color) {
-    // Outer circle
-    context.beginPath();
-    context.arc(x, y, 32, 0, Math.PI * 2);
-    context.fillStyle = '#0C1018';
-    context.strokeStyle = color;
-    context.lineWidth = 1.5;
-    context.fill();
-    context.stroke();
-
-    // Inner circle
-    context.beginPath();
-    context.arc(x, y, 24, 0, Math.PI * 2);
-    context.fillStyle = '#141D28';
-    context.fill();
-
-    // Label below
-    context.font = '600 11px Inter, sans-serif';
-    context.fillStyle = '#F1F5F9';
-    context.textAlign = 'center';
-    context.fillText(label, x, y + 50);
-  }
-
-  requestAnimationFrame(render);
 }
