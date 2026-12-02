@@ -194,7 +194,7 @@ pub struct WifiCapabilities {
 pub async fn detect_wifi_capabilities() -> Option<WifiCapabilities> {
     #[cfg(target_os = "windows")]
     {
-        let output = tokio::process::Command::new("netsh")
+        let output = crate::hidden_tokio_command("netsh")
             .args(["wlan", "show", "interfaces"])
             .output()
             .await

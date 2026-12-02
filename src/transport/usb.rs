@@ -40,7 +40,7 @@ impl UsbTransport {
 
     /// Automatically sets up ADB port forwarding if ADB is detected on host
     pub async fn setup_adb_forward(host_port: u16, device_port: u16) -> Result<bool> {
-        let output = Command::new("adb")
+        let output = crate::hidden_tokio_command("adb")
             .args(["forward", &format!("tcp:{}", host_port), &format!("tcp:{}", device_port)])
             .output()
             .await;

@@ -78,6 +78,100 @@ pub struct PairedEndpoint {
     pub port: u16,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct GuiInstanceLock {
+    port: u16,
+    token: String,
+    pid: u32,
+}
+
+#[derive(Clone)]
+struct GuiActivateState {
+    token: String,
+    tx: futures::channel::mpsc::UnboundedSender<Option<PathBuf>>,
+}
+
+#[derive(serde::Deserialize)]
+struct GuiActivatePayload {
+    token: String,
+    path: Option<PathBuf>,
+}
+
+async fn handle_gui_activate(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(state): State<GuiActivateState>,
+    Json(payload): Json<GuiActivatePayload>,
+) -> impl IntoResponse {
+    if !addr.ip().is_loopback() {
+        return (axum::http::StatusCode::FORBIDDEN, "Loopback access only").into_response();
+    }
+    if payload.token != state.token {
+        return (axum::http::StatusCode::UNAUTHORIZED, "Invalid instance token").into_response();
+    }
+    let _ = state.tx.unbounded_send(payload.path);
+    (
+        axum::http::StatusCode::OK,
+        Json(serde_json::json!({ "ok": true })),
+    )
+        .into_response()
+}
+
+/// Forward a file/folder path or activation signal to an already-running ShareDash GUI instance.
+pub fn try_activate_running_instance(
+    port: u16,
+    share_path: Option<&Path>,
+    data_dir: &Path,
+) -> bool {
+    use std::io::{Read, Write};
+    let lock_file = data_dir.join("gui-instance.json");
+    let Ok(raw) = std::fs::read_to_string(&lock_file) else {
+        return false;
+    };
+    let Ok(lock) = serde_json::from_str::<GuiInstanceLock>(&raw) else {
+        return false;
+    };
+    if lock.port != port {
+        return false;
+    }
+
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(600))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+
+    let body = serde_json::json!({
+        "token": lock.token,
+        "path": share_path.map(|p| p.to_path_buf()),
+    })
+    .to_string();
+    let req = format!(
+        "POST /api/v1/gui/activate HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+
+    let mut resp = [0u8; 64];
+    let Ok(n) = stream.read(&mut resp) else {
+        return false;
+    };
+    let status_line = String::from_utf8_lossy(&resp[..n]);
+    if !(status_line.starts_with("HTTP/1.1 200") || status_line.starts_with("HTTP/1.0 200")) {
+        return false;
+    }
+
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(lock.pid);
+    }
+
+    true
+}
+
 pub struct GuiEngine {
     pub(super) preferences: super::settings::Preferences,
     pub state: AppState,
@@ -85,11 +179,18 @@ pub struct GuiEngine {
     pub tokio_handle: tokio::runtime::Handle,
     pub is_transfer_active: Arc<std::sync::atomic::AtomicBool>,
     pub(super) receive_activity: tokio::sync::watch::Receiver<receive::ReceiveActivity>,
+    pub(super) activate_rx: Mutex<Option<futures::channel::mpsc::UnboundedReceiver<Option<PathBuf>>>>,
     adb_model_cache: Arc<Mutex<HashMap<String, String>>>,
     verified_wifi_route: Mutex<Option<(Ipv4Addr, Ipv4Addr)>>,
 }
 
 impl GuiEngine {
+    pub(super) fn take_activate_rx(
+        &self,
+    ) -> Option<futures::channel::mpsc::UnboundedReceiver<Option<PathBuf>>> {
+        self.activate_rx.lock().take()
+    }
+
     /// Initialize the background engine (HTTP server, discovery, telemetry)
     pub async fn start(port: u16, name: String, db_path: PathBuf) -> anyhow::Result<Self> {
         Self::start_on(SocketAddr::from(([0, 0, 0, 0], port)), name, db_path, true).await
@@ -105,23 +206,45 @@ impl GuiEngine {
         let is_transfer_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let adb_model_cache = Arc::new(Mutex::new(HashMap::new()));
 
+        let data_dir = db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(crate::default_data_dir);
+        let _ = std::fs::create_dir_all(&data_dir);
+
         // Persistent Device ID
-        let device_id_file = PathBuf::from("./sharedash_data/device_id.txt");
+        let device_id_file = data_dir.join("device_id.txt");
         let device_id = if let Ok(existing_id) = std::fs::read_to_string(&device_id_file) {
             let trimmed = existing_id.trim().to_string();
             if !trimmed.is_empty() {
                 trimmed
             } else {
                 let new_id = uuid::Uuid::new_v4().to_string();
-                let _ = std::fs::create_dir_all("./sharedash_data");
                 let _ = std::fs::write(&device_id_file, &new_id);
                 new_id
             }
         } else {
             let new_id = uuid::Uuid::new_v4().to_string();
-            let _ = std::fs::create_dir_all("./sharedash_data");
             let _ = std::fs::write(&device_id_file, &new_id);
             new_id
+        };
+
+        let instance_token = uuid::Uuid::new_v4().to_string();
+        if manage_adb {
+            let lock = GuiInstanceLock {
+                port,
+                token: instance_token.clone(),
+                pid: std::process::id(),
+            };
+            if let Ok(json_str) = serde_json::to_string(&lock) {
+                let _ = std::fs::write(data_dir.join("gui-instance.json"), json_str);
+            }
+        }
+        let (activate_tx, activate_rx) = futures::channel::mpsc::unbounded();
+        let activate_state = GuiActivateState {
+            token: instance_token,
+            tx: activate_tx,
         };
 
         let manifest_db = Arc::new(ManifestDb::open(&db_path)?);
@@ -205,6 +328,10 @@ impl GuiEngine {
             .route("/api/v1/transfers/cancel", post(cancel_all_active_transfers))
             .route("/api/v1/benchmark/start", post(start_benchmark_transfer))
             .route(
+                "/api/v1/gui/activate",
+                post(handle_gui_activate).with_state(activate_state),
+            )
+            .route(
                 "/ws/telemetry",
                 get(move |ws| ws_telemetry_handler(ws, ws_telemetry_tx.subscribe())),
             )
@@ -252,6 +379,7 @@ impl GuiEngine {
             tokio_handle: tokio::runtime::Handle::current(),
             is_transfer_active,
             receive_activity,
+            activate_rx: Mutex::new(Some(activate_rx)),
             adb_model_cache,
             verified_wifi_route: Mutex::new(None),
         })

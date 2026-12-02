@@ -17,9 +17,9 @@ struct Args {
     #[arg(long, default_value = "ShareDash Desktop")]
     name: String,
 
-    /// SQLite Manifest Database path
-    #[arg(long, default_value = "./sharedash_data/manifest.db")]
-    db_path: PathBuf,
+    /// SQLite Manifest Database path (defaults to `%LOCALAPPDATA%\ShareDash\manifest.db` on Windows)
+    #[arg(long)]
+    db_path: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -34,22 +34,29 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let args = Args::parse();
-    
+    let db_path = args
+        .db_path
+        .unwrap_or_else(|| sharedash::default_data_dir().join("manifest.db"));
+    let data_dir = db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(sharedash::default_data_dir);
+    let _ = std::fs::create_dir_all(&data_dir);
+
     // Stable Persistent Device ID (prevents ghost duplicate devices on Android)
-    let device_id_file = std::path::PathBuf::from("./sharedash_data/device_id.txt");
+    let device_id_file = data_dir.join("device_id.txt");
     let device_id = if let Ok(existing_id) = std::fs::read_to_string(&device_id_file) {
         let trimmed = existing_id.trim().to_string();
         if !trimmed.is_empty() {
             trimmed
         } else {
             let new_id = Uuid::new_v4().to_string();
-            let _ = std::fs::create_dir_all("./sharedash_data");
             let _ = std::fs::write(&device_id_file, &new_id);
             new_id
         }
     } else {
         let new_id = Uuid::new_v4().to_string();
-        let _ = std::fs::create_dir_all("./sharedash_data");
         let _ = std::fs::write(&device_id_file, &new_id);
         new_id
     };
@@ -58,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
         args.port,
         device_id,
         args.name,
-        args.db_path,
+        db_path,
     );
 
     server.run().await?;

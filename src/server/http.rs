@@ -66,15 +66,15 @@ impl Server {
         let adb_server_port = self.port;
         tokio::spawn(async move {
             loop {
-                if let Ok(output) = tokio::process::Command::new("adb").arg("devices").output().await {
+                if let Ok(output) = crate::hidden_tokio_command("adb").arg("devices").output().await {
                     let text = String::from_utf8_lossy(&output.stdout);
                     let has_device = text.lines().skip(1).any(|l| l.contains("\tdevice"));
                     if has_device {
-                        let _ = tokio::process::Command::new("adb")
+                        let _ = crate::hidden_tokio_command("adb")
                             .args(["reverse", "tcp:54325", &format!("tcp:{}", adb_server_port)])
                             .output()
                             .await;
-                        let _ = tokio::process::Command::new("adb")
+                        let _ = crate::hidden_tokio_command("adb")
                             .args(["forward", "tcp:54325", "tcp:54321"])
                             .output()
                             .await;

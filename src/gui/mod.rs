@@ -17,7 +17,7 @@ mod chunk_encoding;
 mod tether;
 
 pub use app::ShareDashApp;
-pub use engine::GuiEngine;
+pub use engine::{try_activate_running_instance, GuiEngine};
 
 mod settings;
 mod waiting;

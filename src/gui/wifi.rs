@@ -10,7 +10,7 @@ pub(super) async fn check_pc_wifi_adapter_enabled() -> bool {
             $wifi = @(Get-NetAdapter -Physical | Where-Object { [int]$_.NdisPhysicalMedium -in 1, 9 })
             if ($wifi.Count) { [bool]($wifi | Where-Object AdminStatus -eq 'Up') }
         "#;
-        if let Ok(out) = tokio::process::Command::new("powershell")
+        if let Ok(out) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-Command", script])
             .output()
             .await
@@ -106,7 +106,7 @@ fn phone_profile_xml(ssid: &str, password: &str, auth_type: &str) -> String {
 
 #[cfg(windows)]
 async fn run_wlan_command(args: &[&str]) -> Result<()> {
-    let output = tokio::process::Command::new("netsh")
+    let output = crate::hidden_tokio_command("netsh")
         .arg("wlan")
         .args(args)
         .kill_on_drop(true)
@@ -205,7 +205,7 @@ pub(super) async fn wifi_networks() -> Vec<WifiNetwork> {
             }
             ConvertTo-Json -Compress -InputObject @($rows)
         "#;
-        if let Ok(out) = tokio::process::Command::new("powershell")
+        if let Ok(out) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-Command", script])
             .output()
             .await

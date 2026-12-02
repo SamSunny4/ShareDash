@@ -95,7 +95,12 @@ pub struct ShareDashApp {
 }
 
 impl ShareDashApp {
-    pub fn new(engine: Arc<GuiEngine>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Arc<GuiEngine>,
+        initial_share_path: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         theme::apply(engine.preferences.theme);
         let mut app = Self {
             engine: engine.clone(),
@@ -124,13 +129,74 @@ impl ShareDashApp {
             receive_activity: ReceiveActivity::default(),
         };
 
+        if let Some(path) = initial_share_path {
+            app.select_share_path(path, cx);
+        }
+
         // Start background polling and event listeners
-        app.start_background_monitors(cx);
+        app.start_background_monitors(window, cx);
 
         app
     }
 
-    fn start_background_monitors(&mut self, cx: &mut Context<Self>) {
+    pub fn select_share_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.active_view = ActiveView::Transfer;
+        self.settings_dialog = false;
+        match std::fs::metadata(&path) {
+            Ok(meta) => {
+                let is_dir = meta.is_dir();
+                let size = if is_dir {
+                    super::engine::get_directory_size(&path)
+                } else {
+                    meta.len()
+                };
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.transfer_state.is_directory = is_dir;
+                self.transfer_state.selected_file_size = size;
+                self.transfer_state.selected_file_name = name;
+                self.transfer_state.selected_path = Some(path);
+                self.transfer_state.completed_result = None;
+                self.transfer_state.error_message = None;
+            }
+            Err(err) => {
+                self.transfer_state.error_message = Some(format!(
+                    "Could not open {}: {err}",
+                    path.display()
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_background_monitors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut activate_rx) = self.engine.take_activate_rx() {
+            let entity = cx.entity().downgrade();
+            window
+                .spawn(cx, async move |cx| {
+                    while let Some(maybe_path) = activate_rx.next().await {
+                        let ok = cx.update(|window, cx| {
+                            window.activate_window();
+                            cx.activate(true);
+                            let _ = entity.update(cx, |view, cx| {
+                                if let Some(path) = maybe_path {
+                                    view.select_share_path(path, cx);
+                                } else {
+                                    cx.notify();
+                                }
+                            });
+                        });
+                        if ok.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+        }
+
         let mut incoming = self.engine.receive_activity.clone();
         cx.spawn(async move |this, cx| loop {
             let activity = incoming.borrow_and_update().clone();

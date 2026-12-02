@@ -304,7 +304,7 @@ pub async fn get_connection_bridges(State(_state): State<AppState>) -> impl Into
 pub async fn open_windows_hotspot_settings() -> impl IntoResponse {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("powershell")
+        let _ = crate::hidden_std_command("powershell")
             .args(["-NoProfile", "-Command", "Start-Process 'ms-settings:network-mobilehotspot'"])
             .spawn();
     }
@@ -349,7 +349,7 @@ fn check_adb_devices_blocking() -> (bool, Option<String>) {
     ];
 
     for adb_path in &adb_candidates {
-        if let Ok(output) = std::process::Command::new(adb_path).args(["devices", "-l"]).output() {
+        if let Ok(output) = crate::hidden_std_command(adb_path).args(["devices", "-l"]).output() {
             if output.status.success() {
                 let text = String::from_utf8_lossy(&output.stdout);
                 for line in text.lines().skip(1) {

@@ -1242,10 +1242,10 @@ throw "Mobile hotspot could not be started"
     )
 }
 
-/// Save the standalone hotspot PowerShell script to `./scripts/start_pc_hotspot.ps1`
+/// Save the standalone hotspot PowerShell script to `%LOCALAPPDATA%\ShareDash\scripts\start_pc_hotspot.ps1`
 pub fn write_hotspot_script_to_disk(ssid: &str, password: &str) -> Result<std::path::PathBuf> {
-    let scripts_dir = std::path::PathBuf::from("./scripts");
-    let _ = std::fs::create_dir_all(&scripts_dir);
+    let scripts_dir = crate::default_data_dir().join("scripts");
+    std::fs::create_dir_all(&scripts_dir)?;
     let script_path = scripts_dir.join("start_pc_hotspot.ps1");
     let script_content = generate_standalone_hotspot_script(ssid, password);
     std::fs::write(&script_path, script_content)?;
