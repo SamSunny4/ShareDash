@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Setup & Portable Packages
+    name: Build Windows Setup & Portable Binaries
     runs-on: windows-latest
     steps:
       - name: Checkout Code
@@ -33,33 +33,13 @@ jobs:
         shell: powershell
         run: .\scripts\build_windows_installer.ps1
 
-      - name: Package Portable GUI & CLI Archives
+      - name: Collect Windows Release Files
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path release-win
-
-          # 1. Setup GUI installer
-          Copy-Item dist/ShareDash-Setup.exe release-win/
-          Copy-Item dist/ShareDash-Setup.exe.sha256 release-win/
-
-          # 2. Portable GUI
-          New-Item -ItemType Directory -Force -Path stage-gui
-          Copy-Item target/release/sharedash-gui.exe stage-gui/
-          Copy-Item README.md stage-gui/
-          Copy-Item DESKTOP_GUIDE.md stage-gui/
-          Copy-Item LICENSE stage-gui/
-          Compress-Archive -Path stage-gui/* -DestinationPath release-win/ShareDash-Portable-GUI-windows-x86_64.zip
-          $guiHash = (Get-FileHash release-win/ShareDash-Portable-GUI-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$guiHash  ShareDash-Portable-GUI-windows-x86_64.zip" | Set-Content -Encoding ASCII release-win/ShareDash-Portable-GUI-windows-x86_64.zip.sha256
-
-          # 3. Portable CLI
-          New-Item -ItemType Directory -Force -Path stage-cli
-          Copy-Item target/release/sharedash.exe stage-cli/
-          Copy-Item README.md stage-cli/
-          Copy-Item LICENSE stage-cli/
-          Compress-Archive -Path stage-cli/* -DestinationPath release-win/ShareDash-Portable-CLI-windows-x86_64.zip
-          $cliHash = (Get-FileHash release-win/ShareDash-Portable-CLI-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$cliHash  ShareDash-Portable-CLI-windows-x86_64.zip" | Set-Content -Encoding ASCII release-win/ShareDash-Portable-CLI-windows-x86_64.zip.sha256
+          Copy-Item dist/ShareDash-Setup.exe release-win/ShareDash-Setup.exe
+          Copy-Item target/release/sharedash-gui.exe release-win/ShareDash-Portable-GUI.exe
+          Copy-Item target/release/sharedash.exe release-win/ShareDash-Portable-CLI.exe
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
@@ -90,17 +70,13 @@ jobs:
           ./gradlew assembleDebug
 
       - name: Package Android Artifact
-        run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk ShareDash.apk
-          sha256sum ShareDash.apk > ShareDash.apk.sha256
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk ShareDash.apk
 
       - name: Upload Android Artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-release
-          path: |
-            ShareDash.apk
-            ShareDash.apk.sha256
+          path: ShareDash.apk
 
   publish-release:
     name: Publish GitHub Release
