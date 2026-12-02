@@ -24,8 +24,8 @@ UninstallDisplayName=ShareDash {#MyAppVersion}
 WizardStyle=modern
 WizardImageFile=..\assets\installer-wizard.png
 WizardSmallImageFile=..\assets\installer-small.png
-WizardImageBackColor=$121B20
-WizardSmallImageBackColor=$121B20
+WizardImageBackColor=$2C1C10
+WizardSmallImageBackColor=$2C1C10
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
@@ -45,6 +45,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "contextmenu"; Description: "Add 'Share via ShareDash' to Explorer right-click menu (files && folders)"; GroupDescription: "Windows Integration:"
 Name: "sendto"; Description: "Add ShareDash to Explorer 'Send to' menu"; GroupDescription: "Windows Integration:"
 Name: "firewall"; Description: "Configure Windows Defender Firewall (TCP 54321, 54325 && UDP 54320 on all profiles)"; GroupDescription: "Network && Firewall Access:"
+Name: "firewall_private"; Description: "Configure Windows Defender Firewall on Private networks only"; GroupDescription: "Network && Firewall Access:"; Flags: unchecked
 Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription: "Shortcuts:"
 Name: "addtopath"; Description: "Add ShareDash CLI (sharedash.exe) to system PATH"; GroupDescription: "System:"
 Name: "autostart"; Description: "Launch ShareDash automatically when signing in to Windows"; GroupDescription: "Startup:"; Flags: unchecked
@@ -129,7 +130,7 @@ begin
   RunHidden('netsh.exe', 'advfirewall firewall delete rule name="ShareDash ADB Bridge (TCP 54325 Out)"');
 end;
 
-procedure AddFirewallRules();
+procedure AddFirewallRules(const ProfileScope: String);
 var
   GuiExe, CliExe: String;
 begin
@@ -137,17 +138,17 @@ begin
   GuiExe := ExpandConstant('{app}\sharedash-gui.exe');
   CliExe := ExpandConstant('{app}\sharedash.exe');
 
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Desktop (Inbound)" dir=in action=allow program="' + GuiExe + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Desktop (Outbound)" dir=out action=allow program="' + GuiExe + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash CLI (Inbound)" dir=in action=allow program="' + CliExe + '" enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash CLI (Outbound)" dir=out action=allow program="' + CliExe + '" enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Desktop (Inbound)" dir=in action=allow program="' + GuiExe + '" enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Desktop (Outbound)" dir=out action=allow program="' + GuiExe + '" enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash CLI (Inbound)" dir=in action=allow program="' + CliExe + '" enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash CLI (Outbound)" dir=out action=allow program="' + CliExe + '" enable=yes profile=' + ProfileScope);
 
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash HTTP & Telemetry (TCP 54321 In)" dir=in action=allow protocol=TCP localport=54321 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash HTTP & Telemetry (TCP 54321 Out)" dir=out action=allow protocol=TCP remoteport=54321 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Discovery (UDP 54320 In)" dir=in action=allow protocol=UDP localport=54320 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Discovery (UDP 54320 Out)" dir=out action=allow protocol=UDP remoteport=54320 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash ADB Bridge (TCP 54325 In)" dir=in action=allow protocol=TCP localport=54325 enable=yes profile=any');
-  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash ADB Bridge (TCP 54325 Out)" dir=out action=allow protocol=TCP remoteport=54325 enable=yes profile=any');
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash HTTP & Telemetry (TCP 54321 In)" dir=in action=allow protocol=TCP localport=54321 enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash HTTP & Telemetry (TCP 54321 Out)" dir=out action=allow protocol=TCP remoteport=54321 enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Discovery (UDP 54320 In)" dir=in action=allow protocol=UDP localport=54320 enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash Discovery (UDP 54320 Out)" dir=out action=allow protocol=UDP remoteport=54320 enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash ADB Bridge (TCP 54325 In)" dir=in action=allow protocol=TCP localport=54325 enable=yes profile=' + ProfileScope);
+  RunHidden('netsh.exe', 'advfirewall firewall add rule name="ShareDash ADB Bridge (TCP 54325 Out)" dir=out action=allow protocol=TCP remoteport=54325 enable=yes profile=' + ProfileScope);
 end;
 
 procedure AddDirToSystemPath(const DirPath: String);
@@ -230,7 +231,12 @@ begin
     if WizardIsTaskSelected('firewall') then
     begin
       WriteStatus(82, 'Configuring Windows Defender Firewall (TCP 54321, 54325 & UDP 54320)...');
-      AddFirewallRules();
+      AddFirewallRules('any');
+    end
+    else if WizardIsTaskSelected('firewall_private') then
+    begin
+      WriteStatus(82, 'Configuring Windows Defender Firewall (Private networks)...');
+      AddFirewallRules('private');
     end;
 
     if WizardIsTaskSelected('addtopath') then

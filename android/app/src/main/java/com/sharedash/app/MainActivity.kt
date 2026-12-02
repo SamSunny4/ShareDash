@@ -954,7 +954,7 @@ class MainActivity : ComponentActivity() {
                 .setMessage("Wi-Fi Direct needs the Wi-Fi radio. You can leave it disconnected from your router.")
         } else {
             builder.setTitle("Switch to Wi-Fi Direct?")
-                .setMessage("Sharing the radio with this network can slow transfers. Turn off auto-reconnect for this network, then disconnect. Leave Wi-Fi on.")
+                .setMessage("For optimal transfer speeds, keep Wi-Fi enabled but disconnected from all networks. Disable auto-reconnect to prevent automatic reconnection during transfers.")
                 .setNeutralButton("Continue on this Wi-Fi") { _, _ ->
                     allowedWifi = network
                     startDirect()

@@ -2,20 +2,73 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use futures::StreamExt;
 use gpui::*;
-use sharedash::gui::{theme, widgets};
+use sharedash::gui::theme;
 
-const LOGO_PNG: &[u8] = include_bytes!("../../assets/sharedash-mark.png");
 const BACKEND_SETUP_EXE: &[u8] = include_bytes!("../../target/installer/ShareDash-Backend.exe");
+
+// Ocean-Standard palette tokens (sourced from sharedash::gui::theme::ColorTheme::Standard)
+const BG_WINDOW: u32 = 0x101c2c;
+const BG_SIDEBAR: u32 = 0x16283d;
+const BG_FOOTER: u32 = 0x0c1725;
+const BG_INPUT: u32 = 0x0c1725;
+const BG_BTN_SECONDARY: u32 = 0x203750;
+const BG_BTN_SECONDARY_HOVER: u32 = 0x2a4662;
+const ACCENT_MINT: u32 = 0x9ed9ff;
+const ACCENT_MINT_HOVER: u32 = 0xbbe5ff;
+const ACCENT_MINT_INK: u32 = 0x0f1a24;
+const CHECK_INK: u32 = 0x0f1a24;
+const TEXT_HEADING: u32 = 0xeff5fb;
+const TEXT_SECTION: u32 = 0xeff5fb;
+const TEXT_BODY: u32 = 0xdbe8f5;
+const TEXT_SECONDARY: u32 = 0x97b0c8;
+const TEXT_TITLEBAR: u32 = 0xb6c9de;
+const BORDER_SUBTLE: u32 = 0x31485f;
+const BORDER_INPUT: u32 = 0x31485f;
+const BORDER_CONTROL: u32 = 0x526f8e;
+const STATUS_WARN: u32 = 0xe5bc78;
+const STATUS_ERROR: u32 = 0xf29696;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SetupStage {
     Configure,
     Installing,
     Finished { success: bool, detail: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NetworkScope {
+    AllNetworks,
+    PrivateOnly,
+    SkipFirewall,
+}
+
+impl NetworkScope {
+    fn next(self) -> Self {
+        match self {
+            Self::AllNetworks => Self::PrivateOnly,
+            Self::PrivateOnly => Self::SkipFirewall,
+            Self::SkipFirewall => Self::AllNetworks,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::AllNetworks => "All networks (Recommended) \u{25be}",
+            Self::PrivateOnly => "Private networks \u{25be}",
+            Self::SkipFirewall => "Skip firewall rules \u{25be}",
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            Self::AllNetworks => "Inbound/Outbound allowed on Private, Public & Domain (TCP 54321, 54325 & UDP 54320)",
+            Self::PrivateOnly => "Inbound/Outbound allowed on Private networks (TCP 54321, 54325 & UDP 54320)",
+            Self::SkipFirewall => "No Windows Defender Firewall rules configured",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -28,10 +81,10 @@ struct InstallOptions {
     install_dir: PathBuf,
     context_menu: bool,
     send_to: bool,
-    firewall: bool,
     desktop_icon: bool,
     add_to_path: bool,
     auto_start: bool,
+    network_scope: NetworkScope,
     launch_after: bool,
 }
 
@@ -41,10 +94,10 @@ impl Default for InstallOptions {
             install_dir: default_install_dir(),
             context_menu: true,
             send_to: true,
-            firewall: true,
             desktop_icon: true,
             add_to_path: true,
             auto_start: false,
+            network_scope: NetworkScope::AllNetworks,
             launch_after: true,
         }
     }
@@ -59,8 +112,10 @@ impl InstallOptions {
         if self.send_to {
             tasks.push("sendto");
         }
-        if self.firewall {
-            tasks.push("firewall");
+        match self.network_scope {
+            NetworkScope::AllNetworks => tasks.push("firewall"),
+            NetworkScope::PrivateOnly => tasks.push("firewall_private"),
+            NetworkScope::SkipFirewall => {}
         }
         if self.desktop_icon {
             tasks.push("desktopicon");
@@ -83,7 +138,6 @@ fn default_install_dir() -> PathBuf {
 }
 
 struct SetupApp {
-    logo: Arc<Image>,
     stage: SetupStage,
     options: InstallOptions,
     browsing_dir: bool,
@@ -95,9 +149,7 @@ struct SetupApp {
 impl SetupApp {
     fn new() -> Self {
         theme::apply(theme::ColorTheme::Standard);
-        let logo = Arc::new(Image::from_bytes(ImageFormat::Png, LOGO_PNG.to_vec()));
         Self {
-            logo,
             stage: SetupStage::Configure,
             options: InstallOptions::default(),
             browsing_dir: false,
@@ -158,7 +210,7 @@ impl SetupApp {
 
         self.notice = None;
         self.stage = SetupStage::Installing;
-        self.progress_pct = 4;
+        self.progress_pct = 5;
         self.progress_message = "Requesting administrator permission...".to_owned();
         cx.notify();
 
@@ -189,7 +241,7 @@ impl SetupApp {
                             } else if detail == "UAC_CANCELLED" {
                                 view.stage = SetupStage::Configure;
                                 view.notice = Some((
-                                    "Administrator permission was cancelled. Click Install ShareDash when ready."
+                                    "Administrator permission was cancelled. Click Install to retry."
                                         .to_owned(),
                                     false,
                                 ));
@@ -225,142 +277,314 @@ impl SetupApp {
         cx.quit();
     }
 
-    fn render_toggle(
+    fn sidebar_mark(&self) -> Div {
+        // Matches the 3-node multipath ShareDash mark from output/previews/download.svg
+        let graphic = canvas(
+            |_, _, _| (),
+            |bounds, _, window, _| {
+                let p = |x: f32, y: f32| {
+                    point(bounds.origin.x + px(x), bounds.origin.y + px(y))
+                };
+                for (y, color) in [(13.0, 0x20a8bd), (43.0, 0x3b82f6)] {
+                    let mut path = PathBuilder::stroke(px(4.5));
+                    path.move_to(p(16.0, 28.0));
+                    path.line_to(p(44.0, y));
+                    if let Ok(built) = path.build() {
+                        window.paint_path(built, rgb(color));
+                    }
+                }
+                for (cx, cy, r, color) in [
+                    (16.0, 28.0, 10.5, 0x468aff),
+                    (44.0, 13.0, 8.5, 0x13b2c8),
+                    (44.0, 43.0, 8.5, 0x1eb68d),
+                    (16.0, 28.0, 3.6, 0xffffff),
+                ] {
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(p(cx - r, cy - r), size(px(r * 2.0), px(r * 2.0))),
+                            rgb(color),
+                        )
+                        .corner_radii(px(r)),
+                    );
+                }
+            },
+        )
+        .w(px(60.0))
+        .h(px(56.0));
+
+        div().flex().items_center().child(graphic)
+    }
+
+    fn step_row(&self, step_idx: u8, label: &'static str) -> Div {
+        let current = match &self.stage {
+            SetupStage::Configure => 1,
+            SetupStage::Installing => 2,
+            SetupStage::Finished { .. } => 3,
+        };
+        let is_done = step_idx < current || (step_idx == 3 && matches!(self.stage, SetupStage::Finished { success: true, .. }));
+        let is_active = step_idx == current;
+        let highlighted = is_done || is_active;
+
+        let circle = div()
+            .size(px(18.0))
+            .flex_shrink_0()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(if highlighted {
+                rgb(ACCENT_MINT)
+            } else {
+                rgb(BORDER_CONTROL)
+            })
+            .bg(if highlighted {
+                rgb(ACCENT_MINT)
+            } else {
+                rgba(0x00000000)
+            })
+            .text_size(px(10.0))
+            .text_color(rgb(CHECK_INK))
+            .font_family("Segoe Fluent Icons")
+            .child(if is_done { "\u{e73e}" } else { "" });
+
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(circle)
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(if highlighted {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if highlighted {
+                        rgb(ACCENT_MINT)
+                    } else {
+                        rgb(TEXT_SECONDARY)
+                    })
+                    .child(label),
+            )
+    }
+
+    fn render_sidebar(&self) -> Div {
+        div()
+            .w(px(220.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(BG_SIDEBAR))
+            .border_r_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .p(px(24.0))
+            .flex()
+            .flex_col()
+            .child(self.sidebar_mark())
+            .child(
+                div()
+                    .mt_3()
+                    .text_size(px(20.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(TEXT_HEADING))
+                    .child("ShareDash"),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+            )
+            .child(
+                div()
+                    .mt(px(32.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.0))
+                    .child(self.step_row(1, "Configuration"))
+                    .child(self.step_row(2, "Installation"))
+                    .child(self.step_row(3, "Complete")),
+            )
+    }
+
+    fn render_checkbox(
         &self,
         id: &'static str,
-        title: &'static str,
-        subtitle: &'static str,
+        label: &'static str,
         checked: bool,
         on_toggle: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         div()
             .id(SharedString::from(id))
             .tab_index(0)
             .cursor_pointer()
             .flex()
-            .items_start()
-            .gap_3()
-            .p_3()
-            .rounded(theme::corner_md())
-            .border_1()
-            .bg(if checked {
-                theme::bg_active()
-            } else {
-                theme::bg_inset()
-            })
-            .border_color(if checked {
-                theme::border_active()
-            } else {
-                theme::border_default()
-            })
-            .hover(|s| s.bg(theme::bg_hover()))
-            .focus(|s| s.border_color(theme::border_active()))
+            .items_center()
+            .gap(px(12.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .hover(|s| s.opacity(0.92))
             .child(
                 div()
-                    .mt(px(2.0))
                     .size(px(18.0))
                     .flex_shrink_0()
-                    .rounded(px(5.0))
+                    .rounded(px(4.0))
                     .border_1()
                     .border_color(if checked {
-                        theme::button_primary()
+                        rgb(ACCENT_MINT)
                     } else {
-                        theme::border_default()
+                        rgb(BORDER_CONTROL)
                     })
                     .bg(if checked {
-                        theme::button_primary()
+                        rgb(ACCENT_MINT)
                     } else {
-                        theme::bg_surface()
+                        rgba(0x00000000)
                     })
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(11.0))
-                    .text_color(theme::button_text())
                     .font_family("Segoe Fluent Icons")
+                    .text_color(rgb(CHECK_INK))
                     .child(if checked { "\u{e73e}" } else { "" }),
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text_primary())
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme::text_secondary())
-                            .child(subtitle),
-                    ),
+                    .text_size(px(14.0))
+                    .text_color(rgb(TEXT_BODY))
+                    .child(label),
             )
             .on_click(cx.listener(on_toggle))
     }
 
-    fn render_configure(&self, cx: &mut Context<Self>) -> Div {
+    fn secondary_button(&self, id: &'static str, label: &'static str) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(id))
+            .tab_index(0)
+            .cursor_pointer()
+            .h(px(36.0))
+            .px(px(18.0))
+            .rounded(px(6.0))
+            .bg(rgb(BG_BTN_SECONDARY))
+            .hover(|s| s.bg(rgb(BG_BTN_SECONDARY_HOVER)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(14.0))
+            .text_color(rgb(TEXT_SECTION))
+            .child(label)
+    }
+
+    fn primary_button(&self, id: &'static str, label: &'static str) -> Stateful<Div> {
+        div()
+            .id(SharedString::from(id))
+            .tab_index(0)
+            .cursor_pointer()
+            .h(px(36.0))
+            .px(px(22.0))
+            .rounded(px(6.0))
+            .bg(rgb(ACCENT_MINT))
+            .hover(|s| s.bg(rgb(ACCENT_MINT_HOVER)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(14.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(ACCENT_MINT_INK))
+            .child(label)
+    }
+
+    fn render_configure_content(&self, cx: &mut Context<Self>) -> Div {
         let dir_display = self.options.install_dir.display().to_string();
-        let mut body = div()
+
+        let mut content = div()
             .flex()
             .flex_col()
-            .gap_4()
+            .flex_1()
+            .min_w(px(0.0))
+            .p(px(24.0))
             .child(
-                widgets::panel()
-                    .gap_2()
-                    .child(widgets::section_title("Install location"))
+                div()
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_HEADING))
+                    .child("Install ShareDash"),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child("Configure your installation preferences."),
+            )
+            .child(
+                div()
+                    .mt(px(20.0))
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_SECTION))
+                    .child("Installation location"),
+            )
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h(px(36.0))
+                            .px(px(12.0))
+                            .rounded(px(6.0))
+                            .bg(rgb(BG_INPUT))
+                            .border_1()
+                            .border_color(rgb(BORDER_INPUT))
                             .flex()
                             .items_center()
-                            .gap_3()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .px_3()
-                                    .py_2()
-                                    .rounded(theme::corner_sm())
-                                    .bg(theme::bg_inset())
-                                    .border_1()
-                                    .border_color(theme::border_default())
-                                    .text_size(px(13.0))
-                                    .text_color(theme::text_primary())
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(TEXT_BODY))
                                     .truncate()
                                     .child(dir_display),
-                            )
-                            .child(
-                                widgets::action_button(
-                                    "setup-browse",
-                                    if self.browsing_dir {
-                                        "Opening..."
-                                    } else {
-                                        "Browse..."
-                                    },
-                                    false,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_install_folder(cx);
-                                })),
                             ),
+                    )
+                    .child(
+                        self.secondary_button(
+                            "setup-browse",
+                            if self.browsing_dir {
+                                "Opening..."
+                            } else {
+                                "Browse"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_install_folder(cx);
+                        })),
                     ),
             )
             .child(
-                widgets::panel()
-                    .gap_2()
-                    .child(widgets::section_title(
-                        "Explorer integration & network permissions",
-                    ))
-                    .child(self.render_toggle(
+                div()
+                    .mt(px(20.0))
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_SECTION))
+                    .child("Windows integration"),
+            )
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(self.render_checkbox(
                         "opt-context-menu",
-                        "Add \"Share via ShareDash\" to Explorer right-click menu",
-                        "Registers files and folders in Windows Explorer (Show more options on Windows 11).",
+                        "Explorer context menu (Share via ShareDash)",
                         self.options.context_menu,
                         |this, _, _, cx| {
                             this.options.context_menu = !this.options.context_menu;
@@ -368,10 +592,9 @@ impl SetupApp {
                         },
                         cx,
                     ))
-                    .child(self.render_toggle(
+                    .child(self.render_checkbox(
                         "opt-send-to",
-                        "Add ShareDash to Explorer \"Send to\" menu",
-                        "Provides one-click sending from Right-click -> Send to -> ShareDash.",
+                        "Explorer Send to menu",
                         self.options.send_to,
                         |this, _, _, cx| {
                             this.options.send_to = !this.options.send_to;
@@ -379,48 +602,29 @@ impl SetupApp {
                         },
                         cx,
                     ))
-                    .child(self.render_toggle(
-                        "opt-firewall",
-                        "Grant full Windows Defender Firewall access during install",
-                        "Adds Inbound & Outbound allow rules for ShareDash binaries and TCP 54321, TCP 54325 & UDP 54320 across Private, Public & Domain networks.",
-                        self.options.firewall,
+                    .child(self.render_checkbox(
+                        "opt-desktop",
+                        "Create desktop shortcut",
+                        self.options.desktop_icon,
                         |this, _, _, cx| {
-                            this.options.firewall = !this.options.firewall;
+                            this.options.desktop_icon = !this.options.desktop_icon;
                             cx.notify();
                         },
                         cx,
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(div().flex_1().min_w(px(0.0)).child(self.render_toggle(
-                                "opt-desktop",
-                                "Desktop shortcut",
-                                "Create a ShareDash icon on the Desktop.",
-                                self.options.desktop_icon,
-                                |this, _, _, cx| {
-                                    this.options.desktop_icon = !this.options.desktop_icon;
-                                    cx.notify();
-                                },
-                                cx,
-                            )))
-                            .child(div().flex_1().min_w(px(0.0)).child(self.render_toggle(
-                                "opt-path",
-                                "Add CLI to system PATH",
-                                "Run sharedash from any terminal.",
-                                self.options.add_to_path,
-                                |this, _, _, cx| {
-                                    this.options.add_to_path = !this.options.add_to_path;
-                                    cx.notify();
-                                },
-                                cx,
-                            ))),
-                    )
-                    .child(self.render_toggle(
+                    .child(self.render_checkbox(
+                        "opt-path",
+                        "Add CLI to system PATH",
+                        self.options.add_to_path,
+                        |this, _, _, cx| {
+                            this.options.add_to_path = !this.options.add_to_path;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .child(self.render_checkbox(
                         "opt-autostart",
-                        "Launch ShareDash at Windows sign-in",
-                        "Keeps ShareDash ready to receive transfers in the background.",
+                        "Launch at Windows sign-in",
                         self.options.auto_start,
                         |this, _, _, cx| {
                             this.options.auto_start = !this.options.auto_start;
@@ -428,278 +632,429 @@ impl SetupApp {
                         },
                         cx,
                     )),
+            )
+            .child(div().mt(px(14.0)).h(px(1.0)).w_full().bg(rgb(BORDER_SUBTLE)))
+            .child(
+                div()
+                    .mt(px(14.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_SECTION))
+                                    .child("Network permissions"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(TEXT_SECONDARY))
+                                    .child(self.options.network_scope.summary()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("opt-network-scope")
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .hover(|s| s.bg(rgb(BG_BTN_SECONDARY)))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(ACCENT_MINT))
+                            .child(self.options.network_scope.label())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.options.network_scope = this.options.network_scope.next();
+                                cx.notify();
+                            })),
+                    ),
             );
 
         if let Some((msg, is_err)) = &self.notice {
-            body = body.child(
+            content = content.child(
                 div()
-                    .p_3()
-                    .rounded(theme::corner_md())
-                    .bg(theme::bg_surface())
+                    .mt(px(12.0))
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(BG_INPUT))
                     .border_1()
-                    .border_color(if *is_err {
-                        theme::accent_red()
+                    .border_color(rgb(if *is_err {
+                        STATUS_ERROR
                     } else {
-                        theme::accent_yellow()
-                    })
-                    .child(if *is_err {
-                        widgets::status_fail(msg)
+                        STATUS_WARN
+                    }))
+                    .text_size(px(12.0))
+                    .text_color(rgb(if *is_err {
+                        STATUS_ERROR
                     } else {
-                        widgets::status_warn(msg)
-                    }),
+                        STATUS_WARN
+                    }))
+                    .child(msg.clone()),
             );
         }
 
-        body.child(
+        content
+    }
+
+    fn render_installing_content(&self) -> Div {
+        let pct = (f32::from(self.progress_pct) / 100.0).clamp(0.0, 1.0);
+        let step_line = |done_at: u8, active_at: u8, label: &'static str| {
+            let color = if self.progress_pct >= done_at {
+                rgb(ACCENT_MINT)
+            } else if self.progress_pct >= active_at {
+                rgb(TEXT_BODY)
+            } else {
+                rgb(TEXT_SECONDARY)
+            };
+            let prefix = if self.progress_pct >= done_at {
+                "\u{e73e}"
+            } else if self.progress_pct >= active_at {
+                "\u{e768}"
+            } else {
+                "\u{ea3a}"
+            };
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .pt_2()
+                .gap(px(10.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
+                        .w(px(16.0))
+                        .font_family("Segoe Fluent Icons")
                         .text_size(px(12.0))
-                        .text_color(theme::text_muted())
-                        .child(div().font_family("Segoe Fluent Icons").child("\u{ea18}"))
-                        .child("Elevation is requested once to apply firewall & shell rules."),
+                        .text_color(color)
+                        .child(prefix),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            widgets::action_button("setup-cancel", "Cancel", false)
-                                .on_click(cx.listener(|_, _, _, cx| cx.quit())),
-                        )
-                        .child(
-                            widgets::action_button("setup-install", "Install ShareDash", true)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_install(cx);
-                                })),
-                        ),
-                ),
-        )
-    }
-
-    fn render_installing(&self) -> Div {
-        let pct = f64::from(self.progress_pct) / 100.0;
-        let step_row = |threshold: u8, active_at: u8, label: &'static str| {
-            if self.progress_pct >= threshold {
-                widgets::status_ok(label)
-            } else if self.progress_pct >= active_at {
-                widgets::status_spin(label)
-            } else {
-                widgets::status_info(label)
-            }
+                .child(div().text_size(px(14.0)).text_color(color).child(label))
         };
 
-        div().flex().flex_col().gap_4().child(
-            widgets::panel()
-                .gap_4()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(widgets::section_title("Installing ShareDash"))
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::accent_blue())
-                                .child(format!("{}%", self.progress_pct)),
-                        ),
-                )
-                .child(widgets::fluid_progress_bar(pct))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme::text_secondary())
-                        .child(self.progress_message.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(theme::border_default())
-                        .child(step_row(20, 4, "Preparing elevated installer and closing active instances"))
-                        .child(step_row(72, 20, "Copying ShareDash Desktop & CLI binaries"))
-                        .child(step_row(82, 72, "Registering Explorer right-click & SendTo entries"))
-                        .child(step_row(100, 82, "Applying Windows Defender Firewall & PATH rules")),
-                ),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .p(px(24.0))
+            .child(
+                div()
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_HEADING))
+                    .child("Installing ShareDash"),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child("Please keep this window open until installation finishes."),
+            )
+            .child(
+                div()
+                    .mt(px(24.0))
+                    .p(px(20.0))
+                    .rounded(px(8.0))
+                    .bg(rgb(BG_SIDEBAR))
+                    .border_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(TEXT_SECTION))
+                                    .child(self.progress_message.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(ACCENT_MINT))
+                                    .child(format!("{}%", self.progress_pct)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(8.0))
+                            .rounded_full()
+                            .bg(rgb(BG_INPUT))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(pct))
+                                    .rounded_full()
+                                    .bg(rgb(ACCENT_MINT)),
+                            ),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(rgb(BORDER_SUBTLE)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .child(step_line(20, 5, "Stopping active instances & preparing destination"))
+                            .child(step_line(72, 20, "Copying ShareDash Desktop & CLI binaries"))
+                            .child(step_line(82, 72, "Registering Explorer right-click & SendTo entries"))
+                            .child(step_line(100, 82, "Applying Windows Defender Firewall & PATH rules")),
+                    ),
+            )
     }
 
-    fn render_finished(&self, success: bool, detail: &str, cx: &mut Context<Self>) -> Div {
+    fn render_finished_content(
+        &self,
+        success: bool,
+        detail: &str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .p(px(24.0))
+            .child(
+                div()
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(if success { TEXT_HEADING } else { STATUS_ERROR }))
+                    .child(if success {
+                        "ShareDash is installed"
+                    } else {
+                        "Installation did not complete"
+                    }),
+            )
+            .child(
+                div()
+                    .mt_1()
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(detail.to_owned()),
+            );
+
         if success {
-            let mut card = widgets::panel()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(widgets::status_pill("Installed", theme::accent_green()))
-                        .child(widgets::section_title("ShareDash is ready to use")),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme::text_secondary())
-                        .child(detail.to_owned()),
-                )
-                .child(widgets::tree_item(
-                    "Install directory",
-                    &self.options.install_dir.display().to_string(),
-                    false,
+            let summary_row = |label: &'static str, value: String| {
+                div()
+                    .flex()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_SECONDARY))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(TEXT_BODY))
+                            .truncate()
+                            .child(value),
+                    )
+            };
+
+            let mut card = div()
+                .mt(px(22.0))
+                .p(px(20.0))
+                .rounded(px(8.0))
+                .bg(rgb(BG_SIDEBAR))
+                .border_1()
+                .border_color(rgb(BORDER_SUBTLE))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(summary_row(
+                    "Install folder",
+                    self.options.install_dir.display().to_string(),
                 ));
 
             if self.options.context_menu {
-                card = card.child(widgets::tree_item(
-                    "Right-click sharing",
-                    "Right-click any file or folder -> Show more options -> Share via ShareDash",
-                    false,
+                card = card.child(summary_row(
+                    "Explorer menu",
+                    "Right-click -> Show more options -> Share via ShareDash".to_owned(),
                 ));
             }
-            if self.options.firewall {
-                card = card.child(widgets::tree_item(
-                    "Firewall access",
-                    "Allowed Inbound/Outbound for TCP 54321, TCP 54325 & UDP 54320 (All profiles)",
-                    true,
+            if self.options.network_scope != NetworkScope::SkipFirewall {
+                card = card.child(summary_row(
+                    "Firewall",
+                    self.options.network_scope.summary().to_owned(),
                 ));
             }
 
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(card)
-                .child(self.render_toggle(
+            container = container.child(card).child(
+                div().mt(px(18.0)).child(self.render_checkbox(
                     "opt-launch-now",
                     "Launch ShareDash now",
-                    "Start ShareDash Desktop immediately after closing setup.",
                     self.options.launch_after,
                     |this, _, _, cx| {
                         this.options.launch_after = !this.options.launch_after;
                         cx.notify();
                     },
                     cx,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .pt_2()
-                        .child(
-                            widgets::action_button("setup-finish", "Finish", true).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.finish_and_close(cx);
-                                }),
-                            ),
-                        ),
-                )
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
-                    widgets::panel()
-                        .gap_3()
-                        .child(widgets::status_pill("Failed", theme::accent_red()))
-                        .child(widgets::section_title("Installation did not complete"))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(theme::text_secondary())
-                                .child(detail.to_owned()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_3()
-                        .child(
-                            widgets::action_button("setup-retry", "Back", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.stage = SetupStage::Configure;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            widgets::action_button("setup-close", "Close", true)
-                                .on_click(cx.listener(|_, _, _, cx| cx.quit())),
-                        ),
-                )
+                )),
+            );
         }
+
+        container
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> Div {
+        let left_text = match &self.stage {
+            SetupStage::Configure => "Administrator access required",
+            SetupStage::Installing => "Applying system changes...",
+            SetupStage::Finished { success: true, .. } => "Ready to launch ShareDash",
+            SetupStage::Finished { success: false, .. } => "Review error and retry or close",
+        };
+
+        let mut right_actions = div().flex().items_center().gap(px(12.0));
+        match &self.stage {
+            SetupStage::Configure => {
+                right_actions = right_actions
+                    .child(
+                        self.secondary_button("setup-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.quit())),
+                    )
+                    .child(
+                        self.primary_button("setup-install", "Install")
+                            .on_click(cx.listener(|this, _, _, cx| this.start_install(cx))),
+                    );
+            }
+            SetupStage::Installing => {
+                right_actions = right_actions.child(
+                    div()
+                        .h(px(36.0))
+                        .px(px(18.0))
+                        .rounded(px(6.0))
+                        .bg(rgb(BG_BTN_SECONDARY))
+                        .opacity(0.55)
+                        .flex()
+                        .items_center()
+                        .text_size(px(14.0))
+                        .text_color(rgb(TEXT_SECONDARY))
+                        .child("Installing..."),
+                );
+            }
+            SetupStage::Finished { success: true, .. } => {
+                right_actions = right_actions.child(
+                    self.primary_button("setup-finish", "Finish")
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_and_close(cx))),
+                );
+            }
+            SetupStage::Finished { success: false, .. } => {
+                right_actions = right_actions
+                    .child(
+                        self.secondary_button("setup-back", "Back")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.stage = SetupStage::Configure;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        self.primary_button("setup-close", "Close")
+                            .on_click(cx.listener(|_, _, _, cx| cx.quit())),
+                    );
+            }
+        }
+
+        div()
+            .h(px(64.0))
+            .flex_shrink_0()
+            .w_full()
+            .bg(rgb(BG_FOOTER))
+            .border_t_1()
+            .border_color(rgb(BORDER_SUBTLE))
+            .px(px(24.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT_SECONDARY))
+                    .child(left_text),
+            )
+            .child(right_actions)
     }
 }
 
 impl Render for SetupApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let header = div()
+        let titlebar = div()
+            .h(px(38.0))
+            .flex_shrink_0()
+            .w_full()
+            .bg(rgb(BG_WINDOW))
+            .border_b_1()
+            .border_color(rgb(BORDER_INPUT))
             .flex()
             .items_center()
-            .justify_between()
-            .p_5()
-            .bg(theme::bg_inset())
-            .border_b_1()
-            .border_color(theme::border_default())
             .child(
                 div()
+                    .flex_1()
+                    .h_full()
+                    .px(px(16.0))
+                    .window_control_area(WindowControlArea::Drag)
                     .flex()
                     .items_center()
-                    .gap_4()
-                    .child(
-                        img(self.logo.clone())
-                            .size(px(52.0))
-                            .rounded(theme::corner_md()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_size(px(22.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .child("ShareDash Setup"),
-                                    )
-                                    .child(widgets::status_pill(
-                                        concat!("v", env!("CARGO_PKG_VERSION")),
-                                        theme::accent_blue(),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(theme::text_secondary())
-                                    .child(
-                                        "High-performance multipath offline P2P transfer for Windows & Android",
-                                    ),
-                            ),
-                    ),
+                    .text_size(px(12.0))
+                    .text_color(rgb(TEXT_TITLEBAR))
+                    .child("ShareDash Setup"),
+            )
+            .child(
+                div()
+                    .id("titlebar-min")
+                    .cursor_pointer()
+                    .w(px(38.0))
+                    .h_full()
+                    .hover(|s| s.bg(rgb(BG_BTN_SECONDARY)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.0))
+                    .text_color(rgb(TEXT_TITLEBAR))
+                    .child("\u{2013}")
+                    .on_click(cx.listener(|_, _, window, _| window.minimize_window())),
+            )
+            .child(
+                div()
+                    .id("titlebar-close")
+                    .cursor_pointer()
+                    .w(px(42.0))
+                    .h_full()
+                    .hover(|s| s.bg(rgb(0x8c2f39)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(16.0))
+                    .text_color(rgb(TEXT_TITLEBAR))
+                    .child("\u{00d7}")
+                    .on_click(cx.listener(|_, _, _, cx| cx.quit())),
             );
 
-        let content = match &self.stage {
-            SetupStage::Configure => self.render_configure(cx),
-            SetupStage::Installing => self.render_installing(),
+        let main_pane = match &self.stage {
+            SetupStage::Configure => self.render_configure_content(cx),
+            SetupStage::Installing => self.render_installing_content(),
             SetupStage::Finished { success, detail } => {
-                self.render_finished(*success, detail, cx)
+                self.render_finished_content(*success, detail, cx)
             }
         };
 
@@ -707,19 +1062,28 @@ impl Render for SetupApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme::bg_base())
-            .text_color(theme::text_primary())
-            .font_family("Segoe UI")
-            .child(header)
+            .bg(rgb(BG_WINDOW))
+            .text_color(rgb(TEXT_BODY))
+            .font_family("Segoe UI Variable")
+            .child(titlebar)
             .child(
                 div()
-                    .id("setup-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .p_6()
-                    .child(div().w_full().max_w(px(760.0)).mx_auto().child(content)),
+                    .flex()
+                    .flex_row()
+                    .child(self.render_sidebar())
+                    .child(
+                        div()
+                            .id("setup-main-scroll")
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .h_full()
+                            .overflow_y_scroll()
+                            .child(main_pane),
+                    ),
             )
+            .child(self.render_footer(cx))
     }
 }
 
@@ -821,7 +1185,9 @@ fn execute_elevated_and_wait(
         if err == ERROR_CANCELLED {
             return Err("UAC_CANCELLED".to_owned());
         }
-        return Err(format!("Could not start elevated installer (Win32 error {err})."));
+        return Err(format!(
+            "Could not start elevated installer (Win32 error {err})."
+        ));
     }
 
     let process = sei.hProcess;
@@ -871,12 +1237,14 @@ fn execute_elevated_and_wait(
 
 fn main() {
     Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(780.0), px(640.0)), cx);
+        let bounds = Bounds::centered(None, size(px(840.0), px(600.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(680.0), px(540.0))),
+            window_min_size: Some(size(px(840.0), px(600.0))),
+            is_resizable: false,
             titlebar: Some(TitlebarOptions {
                 title: Some("ShareDash Setup".into()),
+                appears_transparent: true,
                 ..Default::default()
             }),
             ..Default::default()

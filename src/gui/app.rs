@@ -1277,7 +1277,7 @@ impl Render for ShareDashApp {
                     crate::hotspot::open_windows_wifi_settings();
                 }),
                 cx.listener(|_, _, _, _| {
-                    let _ = std::process::Command::new("powershell")
+                    let _ = crate::hidden_std_command("powershell")
                         .args([
                             "-NoProfile",
                             "-Command",

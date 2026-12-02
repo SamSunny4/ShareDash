@@ -28,7 +28,7 @@ pub enum HotspotHostChoice {
 pub async fn detect_pc_wifi_caps() -> WifiCapsInfo {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = tokio::process::Command::new("netsh")
+        if let Ok(output) = crate::hidden_tokio_command("netsh")
             .args(["wlan", "show", "drivers"])
             .output()
             .await
@@ -105,7 +105,7 @@ pub async fn check_pc_internet_connection() -> bool {
             }
         "#;
 
-        if let Ok(output) = tokio::process::Command::new("powershell")
+        if let Ok(output) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
             .output()
             .await
@@ -141,7 +141,7 @@ pub async fn check_pc_5ghz_hotspot_available(has_internet: bool) -> bool {
     #[cfg(target_os = "windows")]
     {
         // Query Wi-Fi drivers and hosted network support
-        if let Ok(output) = tokio::process::Command::new("netsh")
+        if let Ok(output) = crate::hidden_tokio_command("netsh")
             .args(["wlan", "show", "drivers"])
             .output()
             .await
@@ -233,7 +233,7 @@ pub async fn create_hotspot_with_band(ssid: &str, password: &str, target_band: &
     #[cfg(target_os = "windows")]
     {
         // Step 1: Force enable Wi-Fi interface if disabled
-        let _ = tokio::process::Command::new("powershell")
+        let _ = crate::hidden_tokio_command("powershell")
             .args([
                 "-NoProfile",
                 "-Command",
@@ -319,7 +319,7 @@ pub async fn create_hotspot_with_band(ssid: &str, password: &str, target_band: &
             target_band = target_band,
         );
 
-        let ps_result = tokio::process::Command::new("powershell")
+        let ps_result = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_script])
             .output()
             .await;
@@ -363,7 +363,7 @@ pub async fn create_hotspot(ssid: &str, password: &str, band_5ghz: bool) -> Resu
 pub async fn stop_hotspot() -> Result<()> {
     #[cfg(target_os = "windows")]
     {
-        let _ = tokio::process::Command::new("netsh")
+        let _ = crate::hidden_tokio_command("netsh")
             .args(["wlan", "stop", "hostednetwork"])
             .output()
             .await;
@@ -379,7 +379,7 @@ pub async fn stop_hotspot() -> Result<()> {
                 }
             } catch {}
         "#;
-        let _ = tokio::process::Command::new("powershell")
+        let _ = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
             .output()
             .await;
@@ -396,7 +396,7 @@ pub async fn stop_hotspot() -> Result<()> {
 pub async fn get_hotspot_status() -> Option<HotspotInfo> {
     #[cfg(target_os = "windows")]
     {
-        let output = tokio::process::Command::new("netsh")
+        let output = crate::hidden_tokio_command("netsh")
             .args(["wlan", "show", "hostednetwork"])
             .output()
             .await
@@ -475,7 +475,7 @@ pub async fn wait_for_hotspot_client(timeout: Duration) -> Option<String> {
 pub async fn find_hotspot_client_arp() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        let output = tokio::process::Command::new("arp")
+        let output = crate::hidden_tokio_command("arp")
             .arg("-a")
             .output()
             .await
@@ -575,7 +575,7 @@ pub fn generate_hotspot_credentials() -> (String, String) {
 pub fn open_windows_wifi_settings() {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("cmd")
+        let _ = crate::hidden_std_command("cmd")
             .args(["/c", "start", "ms-settings:network-wifi"])
             .spawn();
     }
@@ -586,7 +586,7 @@ pub async fn check_pc_wifi_adapter_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
         // 1. Check via netsh interface show interface (fastest and doesn't require admin)
-        if let Ok(output) = tokio::process::Command::new("netsh")
+        if let Ok(output) = crate::hidden_tokio_command("netsh")
             .args(["interface", "show", "interface"])
             .output()
             .await
@@ -613,7 +613,7 @@ pub async fn check_pc_wifi_adapter_enabled() -> bool {
                 Write-Output "WIFI_OFF"
             }
         "#;
-        if let Ok(output) = tokio::process::Command::new("powershell")
+        if let Ok(output) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
             .output()
             .await
@@ -636,7 +636,7 @@ pub async fn ensure_pc_wifi_adapter_enabled() -> bool {
                     Get-NetAdapter | Where-Object { $_.InterfaceDescription -match 'Wi-Fi|Wireless|802.11|Intel|Qualcomm|Realtek|MediaTek' -or $_.Name -match 'Wi-Fi' } | Enable-NetAdapter -Confirm:$false -ErrorAction SilentlyContinue
                 } catch {}
             "#;
-            let _ = tokio::process::Command::new("powershell")
+            let _ = crate::hidden_tokio_command("powershell")
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
                 .output()
                 .await;
@@ -666,7 +666,7 @@ pub async fn detect_wifi_adapter_subnet_gateway() -> Option<String> {
                 }
             }
         "#;
-        if let Ok(output) = tokio::process::Command::new("powershell")
+        if let Ok(output) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
             .output()
             .await
@@ -759,7 +759,7 @@ async fn apply_and_connect_profile(ssid: &str, password: &str, auth_type: &str, 
     );
 
     let _ = tokio::fs::write(profile_path, &profile_xml).await;
-    let _ = tokio::process::Command::new("netsh")
+    let _ = crate::hidden_tokio_command("netsh")
         .args([
             "wlan",
             "add",
@@ -771,14 +771,14 @@ async fn apply_and_connect_profile(ssid: &str, password: &str, auth_type: &str, 
         .await;
 
     // Disconnect current Wi-Fi to force immediate scan & association for target network
-    let _ = tokio::process::Command::new("netsh")
+    let _ = crate::hidden_tokio_command("netsh")
         .args(["wlan", "disconnect", "interface=Wi-Fi"])
         .output()
         .await;
 
     tokio::time::sleep(Duration::from_millis(150)).await;
 
-    let connect_result = tokio::process::Command::new("netsh")
+    let connect_result = crate::hidden_tokio_command("netsh")
         .args(["wlan", "connect", &format!("name={}", ssid), &format!("ssid={}", ssid), "interface=Wi-Fi"])
         .output()
         .await;
@@ -849,7 +849,7 @@ pub async fn wait_for_phone_hotspot_interface(
                 if ($v) { $v.IPAddress }
             "#;
 
-            if let Ok(output) = tokio::process::Command::new("powershell")
+            if let Ok(output) = crate::hidden_tokio_command("powershell")
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script])
                 .output()
                 .await
@@ -907,7 +907,7 @@ pub async fn wait_for_phone_hotspot_interface(
 
             // 2. Retry connect if still connecting (every 3s)
             if attempt % 6 == 0 {
-                let _ = tokio::process::Command::new("netsh")
+                let _ = crate::hidden_tokio_command("netsh")
                     .args(["wlan", "connect", &format!("name={}", target_ssid), &format!("ssid={}", target_ssid), "interface=Wi-Fi"])
                     .output()
                     .await;
@@ -951,7 +951,7 @@ pub async fn cleanup_cached_wlan_profiles() {
 pub fn cleanup_cached_wlan_profiles_blocking() {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = std::process::Command::new("netsh")
+        if let Ok(output) = crate::hidden_std_command("netsh")
             .args(["wlan", "show", "profiles"])
             .output()
         {
@@ -965,7 +965,7 @@ pub fn cleanup_cached_wlan_profiles_blocking() {
                         || upper.starts_with("SD-")
                     {
                         tracing::info!("Cleaning up cached Windows WLAN profile: {}", profile_name);
-                        let _ = std::process::Command::new("netsh")
+                        let _ = crate::hidden_std_command("netsh")
                             .args(["wlan", "delete", "profile", &format!("name={}", profile_name)])
                             .output();
                     }
@@ -1022,7 +1022,7 @@ pub async fn detect_usb_tethering_peer_detailed() -> Option<(String, String)> {
     #[cfg(target_os = "windows")]
     {
         // 1. Inspect ARP table for tethering & link-local subnets
-        if let Ok(output) = tokio::process::Command::new("arp").arg("-a").output().await {
+        if let Ok(output) = crate::hidden_tokio_command("arp").arg("-a").output().await {
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {
                 let trimmed = line.trim();
@@ -1055,7 +1055,7 @@ pub async fn detect_usb_tethering_peer_detailed() -> Option<(String, String)> {
             }
         "#;
 
-        if let Ok(output) = tokio::process::Command::new("powershell")
+        if let Ok(output) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-Command", ps_cmd])
             .output()
             .await
@@ -1306,7 +1306,7 @@ pub async fn scan_direct_usb_pc_peers() -> Vec<DirectPcPeer> {
     // 2. Inspect ARP table and Get-NetNeighbor for active neighbors
     #[cfg(target_os = "windows")]
     {
-        if let Ok(output) = tokio::process::Command::new("arp").arg("-a").output().await {
+        if let Ok(output) = crate::hidden_tokio_command("arp").arg("-a").output().await {
             let text = String::from_utf8_lossy(&output.stdout);
             for line in text.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
@@ -1324,7 +1324,7 @@ pub async fn scan_direct_usb_pc_peers() -> Vec<DirectPcPeer> {
         }
 
         let ps_cmd = r#"Get-NetNeighbor -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object State -ne 'Unreachable' | Select-Object -ExpandProperty IPAddress"#;
-        if let Ok(output) = tokio::process::Command::new("powershell")
+        if let Ok(output) = crate::hidden_tokio_command("powershell")
             .args(["-NoProfile", "-Command", ps_cmd])
             .output()
             .await

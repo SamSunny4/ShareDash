@@ -264,10 +264,10 @@
     "semantic_hash": "6c8da1f00f869ddf358831e5235d40d9"
   },
   "src/cli.rs": {
-    "mtime": 1796197835.5469806,
-    "seen": 1796202784.785307,
-    "ast_hash": "40bd7078d8561ca8a9f8a497d83e17cd",
-    "semantic_hash": "40bd7078d8561ca8a9f8a497d83e17cd"
+    "mtime": 1796203423.3506894,
+    "seen": 1796203630.9164512,
+    "ast_hash": "5854c21855c54dca17fb7ac2e12b6b33",
+    "semantic_hash": "5854c21855c54dca17fb7ac2e12b6b33"
   },
   "src/cli_widgets.rs": {
     "mtime": 1795592129.625182,
@@ -294,16 +294,16 @@
     "semantic_hash": "2b959aa3c349916412bc25e9342d3967"
   },
   "src/hotspot.rs": {
-    "mtime": 1796201181.3357773,
-    "seen": 1796202784.785356,
-    "ast_hash": "1e21317a672f78e0f0e9bc4d9bc3cb19",
-    "semantic_hash": "1e21317a672f78e0f0e9bc4d9bc3cb19"
+    "mtime": 1796203423.5928078,
+    "seen": 1796203630.9175663,
+    "ast_hash": "84c7d7fb9a26e4be105c1341e26a47db",
+    "semantic_hash": "84c7d7fb9a26e4be105c1341e26a47db"
   },
   "src/lib.rs": {
-    "mtime": 1796200684.9221742,
-    "seen": 1796202784.7853582,
-    "ast_hash": "61c07c06b18c97a00ab7b7324d43b895",
-    "semantic_hash": "61c07c06b18c97a00ab7b7324d43b895"
+    "mtime": 1796203022.7504199,
+    "seen": 1796203630.917568,
+    "ast_hash": "985c5186914f25627bc468d3e709ef32",
+    "semantic_hash": "985c5186914f25627bc468d3e709ef32"
   },
   "src/main.rs": {
     "mtime": 1796201181.5071084,
@@ -366,16 +366,16 @@
     "semantic_hash": "abe545df6584bd9f771998a5dda73660"
   },
   "src/server/api.rs": {
-    "mtime": 1796197772.5300221,
-    "seen": 1796202784.7858803,
-    "ast_hash": "6241964a7576b30f9685f54fa81ee154",
-    "semantic_hash": "6241964a7576b30f9685f54fa81ee154"
+    "mtime": 1796203027.9316125,
+    "seen": 1796203630.9180486,
+    "ast_hash": "4964b906b9fdd1fa3a30958bb430365d",
+    "semantic_hash": "4964b906b9fdd1fa3a30958bb430365d"
   },
   "src/server/http.rs": {
-    "mtime": 1795990526.9303296,
-    "seen": 1796202784.7858818,
-    "ast_hash": "875c71b14779ff78a58fa75891d3a1cf",
-    "semantic_hash": "875c71b14779ff78a58fa75891d3a1cf"
+    "mtime": 1796203029.5702655,
+    "seen": 1796203630.91805,
+    "ast_hash": "d6cce263eb1b45231cceb3064cf6e7ee",
+    "semantic_hash": "d6cce263eb1b45231cceb3064cf6e7ee"
   },
   "src/server/mod.rs": {
     "mtime": 1786901879.8317957,
@@ -450,16 +450,16 @@
     "semantic_hash": "34283a228a1ddf08e72db328003c64a3"
   },
   "src/transport/usb.rs": {
-    "mtime": 1786980653.892102,
-    "seen": 1792292743.5986478,
-    "ast_hash": "be132d6f549fe54eb46d0adc796f1f12",
-    "semantic_hash": "be132d6f549fe54eb46d0adc796f1f12"
+    "mtime": 1796203376.4951496,
+    "seen": 1796203630.9186509,
+    "ast_hash": "1758682585fd7a4dccc84e39c89d498a",
+    "semantic_hash": "1758682585fd7a4dccc84e39c89d498a"
   },
   "src/transport/wifi_direct.rs": {
-    "mtime": 1786981182.6195323,
-    "seen": 1792292743.598649,
-    "ast_hash": "cb4470d43281996221959f223e5e0760",
-    "semantic_hash": "cb4470d43281996221959f223e5e0760"
+    "mtime": 1796203034.5773325,
+    "seen": 1796203630.918652,
+    "ast_hash": "fa0beb615b686019a171cd4a2d8ed3e5",
+    "semantic_hash": "fa0beb615b686019a171cd4a2d8ed3e5"
   },
   "tests/corruption_test.rs": {
     "mtime": 1786901996.3452272,
@@ -618,10 +618,10 @@
     "semantic_hash": ""
   },
   "src/gui/app.rs": {
-    "mtime": 1796201180.9802983,
-    "seen": 1796202784.7853193,
-    "ast_hash": "6550a19ceb696d834f81c88f07c05db1",
-    "semantic_hash": "6550a19ceb696d834f81c88f07c05db1"
+    "mtime": 1796203423.4688919,
+    "seen": 1796203630.916703,
+    "ast_hash": "9fd22a735ad9240f4ee8dd355c6af442",
+    "semantic_hash": "9fd22a735ad9240f4ee8dd355c6af442"
   },
   "src/gui/engine.rs": {
     "mtime": 1796201181.1239343,
@@ -654,10 +654,10 @@
     "semantic_hash": "246568b8d5ca9f1aa2b9d95e87d455cf"
   },
   "src/gui/theme.rs": {
-    "mtime": 1795990731.9495392,
-    "seen": 1796202784.7853422,
-    "ast_hash": "af75c8a60212f03f25a19db04eef9a68",
-    "semantic_hash": "af75c8a60212f03f25a19db04eef9a68"
+    "mtime": 1796203933.6016264,
+    "seen": 1796204440.8975492,
+    "ast_hash": "6cdd416df57d08165215f97f5c985a92",
+    "semantic_hash": "6cdd416df57d08165215f97f5c985a92"
   },
   "src/gui/transfer_view.rs": {
     "mtime": 1796198996.0235791,
@@ -732,10 +732,10 @@
     "semantic_hash": "3ef22b1624e0b99e08a442d878f01079"
   },
   "src/bin/sharedash_setup.rs": {
-    "mtime": 1796200909.8490548,
-    "seen": 1796202784.7853036,
-    "ast_hash": "3a1c5bfdfb46c4e2b540586718cc0cff",
-    "semantic_hash": "3a1c5bfdfb46c4e2b540586718cc0cff"
+    "mtime": 1796204208.8160381,
+    "seen": 1796204440.896286,
+    "ast_hash": "c25281ae6cbe5590204b760442cf7df5",
+    "semantic_hash": "c25281ae6cbe5590204b760442cf7df5"
   },
   "src/gui/adb.rs": {
     "mtime": 1795705345.4362085,
@@ -792,10 +792,10 @@
     "semantic_hash": "0dc2d4c5b9907c7e1e37588519b260f0"
   },
   "src/gui/wifi.rs": {
-    "mtime": 1795634473.8351128,
-    "seen": 1796202784.7853518,
-    "ast_hash": "bf71911a97cbd4b8149fdb6a21ea3a84",
-    "semantic_hash": "bf71911a97cbd4b8149fdb6a21ea3a84"
+    "mtime": 1796203024.0166943,
+    "seen": 1796203630.9175162,
+    "ast_hash": "5bd26c42b7b856606e71762fed9db2ce",
+    "semantic_hash": "5bd26c42b7b856606e71762fed9db2ce"
   },
   "output/previews/ShareDash transfer motion.mp4": {
     "mtime": 1795975463.1277788,

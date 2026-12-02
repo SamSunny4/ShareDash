@@ -830,7 +830,7 @@ impl TerminalCli {
 
         // 2. Fallback: If ADB is available, broadcast intent directly to phone
         if let Some(adb_path) = self.find_adb() {
-            let res = std::process::Command::new(&adb_path)
+            let res = crate::hidden_std_command(&adb_path)
                 .args([
                     "shell", "am", "broadcast",
                     "-a", "com.sharedash.app.WIFI_CONNECT",
@@ -1304,22 +1304,22 @@ impl TerminalCli {
         let adb = self.find_adb();
         if let Some(adb_path) = adb {
             // Forward PC port 54325 → phone port 54321
-            let fwd = std::process::Command::new(&adb_path)
+            let fwd = crate::hidden_std_command(&adb_path)
                 .args(["forward", "tcp:54325", "tcp:54321"])
                 .output();
 
             // Reverse: phone port 54321 → PC port 54321
-            let _rev1 = std::process::Command::new(&adb_path)
+            let _rev1 = crate::hidden_std_command(&adb_path)
                 .args(["reverse", "tcp:54321", "tcp:54321"])
                 .output();
 
             // Reverse: phone port 54325 → PC port 54321
-            let _rev2 = std::process::Command::new(&adb_path)
+            let _rev2 = crate::hidden_std_command(&adb_path)
                 .args(["reverse", "tcp:54325", "tcp:54321"])
                 .output();
 
             // Ensure the ShareDash app is running on phone
-            let _ = std::process::Command::new(&adb_path)
+            let _ = crate::hidden_std_command(&adb_path)
                 .args(["shell", "am", "start", "-n", "com.sharedash.app/.MainActivity"])
                 .output();
 
@@ -1335,7 +1335,7 @@ impl TerminalCli {
 
     async fn check_adb_inner(&self) -> (bool, Option<String>) {
         if let Some(adb_path) = self.find_adb() {
-            if let Ok(output) = std::process::Command::new(&adb_path)
+            if let Ok(output) = crate::hidden_std_command(&adb_path)
                 .arg("devices")
                 .output()
             {
@@ -1346,7 +1346,7 @@ impl TerminalCli {
                         let serial = trimmed.split_whitespace().next().unwrap_or("Android");
 
                         // Try to get the model name
-                        let model = std::process::Command::new(&adb_path)
+                        let model = crate::hidden_std_command(&adb_path)
                             .args(["shell", "getprop", "ro.product.model"])
                             .output()
                             .ok()
@@ -1376,7 +1376,7 @@ impl TerminalCli {
         ];
 
         for candidate in &candidates {
-            if std::process::Command::new(candidate)
+            if crate::hidden_std_command(candidate)
                 .arg("version")
                 .output()
                 .is_ok()

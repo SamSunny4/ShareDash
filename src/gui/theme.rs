@@ -6,10 +6,10 @@ use std::cell::Cell;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ColorTheme {
     #[default]
+    #[serde(alias = "Ocean")]
     Standard,
     Dark,
     Light,
-    Ocean,
     Plum,
 }
 thread_local! { static CURRENT: Cell<ColorTheme> = const { Cell::new(ColorTheme::Standard) }; }
@@ -37,11 +37,10 @@ struct Palette {
     illustration: u32,
 }
 impl ColorTheme {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::Standard,
         Self::Dark,
         Self::Light,
-        Self::Ocean,
         Self::Plum,
     ];
     pub fn label(self) -> &'static str {
@@ -49,7 +48,6 @@ impl ColorTheme {
             Self::Standard => "Standard",
             Self::Dark => "Dark",
             Self::Light => "Light",
-            Self::Ocean => "Ocean",
             Self::Plum => "Plum",
         }
     }
@@ -59,20 +57,20 @@ impl ColorTheme {
     fn palette(self) -> Palette {
         match self {
             Self::Standard => Palette {
-                base: 0x121b20,
-                surface: 0x19252b,
-                inset: 0x10191e,
-                raised: 0x223137,
-                hover: 0x304048,
-                selected: 0x253a35,
-                text: 0xf1f5f3,
-                secondary: 0xb4c3c4,
-                muted: 0x97a9ad,
-                accent: 0xb2edc1,
-                button: 0xb2edc1,
-                button_hover: 0xc6f7d1,
-                border: 0x304048,
-                illustration: 0x1c3034,
+                base: 0x101c2c,
+                surface: 0x16283d,
+                inset: 0x0c1725,
+                raised: 0x203750,
+                hover: 0x2a4662,
+                selected: 0x204460,
+                text: 0xeff5fb,
+                secondary: 0xb6c9de,
+                muted: 0x97b0c8,
+                accent: 0x9ed9ff,
+                button: 0x9ed9ff,
+                button_hover: 0xbbe5ff,
+                border: 0x31485f,
+                illustration: 0x1b3347,
             },
             Self::Dark => Palette {
                 base: 0x121314,
@@ -105,22 +103,6 @@ impl ColorTheme {
                 button_hover: 0x194a33,
                 border: 0xbdcfc5,
                 illustration: 0xe5f1ea,
-            },
-            Self::Ocean => Palette {
-                base: 0x101c2c,
-                surface: 0x16283d,
-                inset: 0x0c1725,
-                raised: 0x203750,
-                hover: 0x2a4662,
-                selected: 0x204460,
-                text: 0xeff5fb,
-                secondary: 0xb6c9de,
-                muted: 0x97b0c8,
-                accent: 0x9ed9ff,
-                button: 0x9ed9ff,
-                button_hover: 0xbbe5ff,
-                border: 0x31485f,
-                illustration: 0x1b3347,
             },
             Self::Plum => Palette {
                 base: 0x211a26,
@@ -210,7 +192,7 @@ pub fn accent_red() -> Hsla {
     contrast(0xf29696, 0xa22b3c)
 }
 pub fn button_text() -> Hsla {
-    contrast(0x14231d, 0xffffff)
+    contrast(0x0f1a24, 0xffffff)
 }
 pub fn corner_sm() -> Pixels {
     px(6.0)

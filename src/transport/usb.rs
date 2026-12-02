@@ -3,7 +3,6 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
 use std::net::SocketAddr;
-use tokio::process::Command;
 use std::time::Instant;
 use tokio::net::TcpStream;
 use tokio_util::codec::Framed;
