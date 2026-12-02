@@ -4,6 +4,8 @@
 # Packaged release downloads
 /dist/*.apk
 /dist/*.exe
+/dist/*.zip
+/dist/release/
 
 # Runtime & Local Database
 /sharedash_data/

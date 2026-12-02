@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows Binary
+    name: Build Windows Setup & Portable Packages
     runs-on: windows-latest
     steps:
       - name: Checkout Code
@@ -22,26 +22,50 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Build Release Binary
-        run: cargo build --release
+      - name: Ensure Inno Setup 6
+        shell: powershell
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
 
-      - name: Package Windows Binary
+      - name: Build Setup Installer & Release Binaries
+        shell: powershell
+        run: .\scripts\build_windows_installer.ps1
+
+      - name: Package Portable GUI & CLI Archives
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path release-win
-          Copy-Item target/release/sharedash.exe release-win/
-          Copy-Item README.md release-win/
-          Copy-Item LICENSE release-win/
-          Compress-Archive -Path release-win/* -DestinationPath sharedash-windows-x86_64.zip
-          Get-FileHash sharedash-windows-x86_64.zip -Algorithm SHA256 | Out-File -Encoding UTF8 sharedash-windows-x86_64.zip.sha256
 
-      - name: Upload Windows Artifact
+          # 1. Setup GUI installer
+          Copy-Item dist/ShareDash-Setup.exe release-win/
+          Copy-Item dist/ShareDash-Setup.exe.sha256 release-win/
+
+          # 2. Portable GUI
+          New-Item -ItemType Directory -Force -Path stage-gui
+          Copy-Item target/release/sharedash-gui.exe stage-gui/
+          Copy-Item README.md stage-gui/
+          Copy-Item DESKTOP_GUIDE.md stage-gui/
+          Copy-Item LICENSE stage-gui/
+          Compress-Archive -Path stage-gui/* -DestinationPath release-win/ShareDash-Portable-GUI-windows-x86_64.zip
+          $guiHash = (Get-FileHash release-win/ShareDash-Portable-GUI-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$guiHash  ShareDash-Portable-GUI-windows-x86_64.zip" | Set-Content -Encoding ASCII release-win/ShareDash-Portable-GUI-windows-x86_64.zip.sha256
+
+          # 3. Portable CLI
+          New-Item -ItemType Directory -Force -Path stage-cli
+          Copy-Item target/release/sharedash.exe stage-cli/
+          Copy-Item README.md stage-cli/
+          Copy-Item LICENSE stage-cli/
+          Compress-Archive -Path stage-cli/* -DestinationPath release-win/ShareDash-Portable-CLI-windows-x86_64.zip
+          $cliHash = (Get-FileHash release-win/ShareDash-Portable-CLI-windows-x86_64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$cliHash  ShareDash-Portable-CLI-windows-x86_64.zip" | Set-Content -Encoding ASCII release-win/ShareDash-Portable-CLI-windows-x86_64.zip.sha256
+
+      - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-release
-          path: |
-            sharedash-windows-x86_64.zip
-            sharedash-windows-x86_64.zip.sha256
+          path: release-win/*
 
   build-android:
     name: Build Android APK
@@ -60,7 +84,7 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x android/gradlew
 
-      - name: Build Release / Debug APK
+      - name: Build APK
         run: |
           cd android
           ./gradlew assembleDebug
