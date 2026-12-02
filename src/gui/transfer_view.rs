@@ -66,6 +66,8 @@ impl Default for TransferViewState {
 
 pub fn render_transfer_view(
     state: &TransferViewState,
+    peer: Option<&str>,
+    animate: bool,
     on_connect_direct: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_drop: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -78,6 +80,8 @@ pub fn render_transfer_view(
     on_cancel_transfer: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    use super::waiting;
+    let connected = peer.is_some() || state.usb_ready || state.wifi_ready;
     let mut root = div().flex().flex_col().w_full().gap_5().p_6().child(
         div()
             .flex()
@@ -93,11 +97,22 @@ pub fn render_transfer_view(
                         "Send files".to_owned()
                     }),
             )
-            .child(action_button("send-devices", "Devices", false).on_click(on_back)),
+            .child(
+                action_button(
+                    "send-devices",
+                    if connected {
+                        "Devices"
+                    } else {
+                        "Connect device"
+                    },
+                    !connected,
+                )
+                .on_click(on_back),
+            ),
     );
     if !state.wifi_ready && state.direct_candidate.is_some() {
         if state.pairing_direct {
-            root = root.child("Pairing with phone…");
+            root = root.child(waiting::connecting("Connecting to phone", animate));
         } else {
             root = root.child(
                 action_button("pair-direct-phone", "Connect to phone", true)
@@ -151,7 +166,7 @@ pub fn render_transfer_view(
     let title = if state.selected_path.is_some() {
         state.selected_file_name.clone()
     } else {
-        "Drop a file or folder".to_owned()
+        "Drop files or a folder".to_owned()
     };
     details = details.child(
         div()
@@ -174,7 +189,7 @@ pub fn render_transfer_view(
                     .on_click(on_browse_folder),
             ),
     );
-    let connected = state.usb_ready || state.wifi_ready;
+
     details = details.child(
         div()
             .border_t_1()
@@ -183,15 +198,18 @@ pub fn render_transfer_view(
             .text_sm()
             .text_color(theme::text_secondary())
             .child(if connected {
-                format!("Send to   {}", state.target_name)
+                format!("Send to   {}", peer.unwrap_or(&state.target_name))
             } else {
-                "No device connected".to_owned()
+                "Waiting for USB or Wi-Fi".to_owned()
             }),
     );
     root = root.child(
         split_card()
             .on_drop(on_drop)
-            .child(transfer_art(false))
+            .child(super::illustration::illustration(
+                super::illustration::Illustration::Send,
+                animate,
+            ))
             .child(details),
     );
     if state.selected_path.is_some() {

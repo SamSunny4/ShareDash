@@ -61,6 +61,7 @@ impl Default for WizardViewState {
 
 pub fn render_wizard_view(
     state: &WizardViewState,
+    animate: bool,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_skip_usb: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_enable_wifi: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -88,6 +89,7 @@ pub fn render_wizard_view(
             ))
             .child(back_button().on_click(on_back)),
     );
+    if !state.needs_choice && (2..5).contains(&state.current_phase) {root = root.child(super::waiting::connecting("Connecting",animate));}
     root = root.child(connection_steps(
         state.current_phase,
         ["USB", "Capabilities", "Host", "Wi-Fi", "Ready"],

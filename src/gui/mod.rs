@@ -18,3 +18,7 @@ mod tether;
 
 pub use app::ShareDashApp;
 pub use engine::GuiEngine;
+
+mod settings;
+mod waiting;
+mod illustration;

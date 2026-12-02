@@ -147,7 +147,7 @@ The output is `android/app/build/outputs/apk/debug/app-debug.apk`. Install a bui
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Run that installation command from the repository root. Existing packaged artifacts are listed in [dist/README.md](dist/README.md); they may predate the current source.
+Run that installation command from the repository root. Download packaged builds from [GitHub Releases](https://github.com/SamSunny4/ShareDash/releases).
 
 ## Development checks
 

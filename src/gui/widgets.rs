@@ -336,9 +336,9 @@ pub fn action_button(id: &str, label: &str, primary: bool) -> Stateful<Div> {
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(if primary {
-            rgb(0x142b1d)
+            theme::button_text()
         } else {
-            rgb(0xf1f5f3)
+            theme::text_primary()
         })
         .hover(move |s| {
             s.bg(if primary {
@@ -801,7 +801,7 @@ pub fn link_progress(
                 }
             }
             if let Ok(path) = ticks.build() {
-                window.paint_path(path, rgb(0x476064));
+                window.paint_path(path, theme::text_muted());
             }
             let mut stroke = |fraction: f64, direction: f64, color: Hsla| {
                 if fraction <= 0. {
@@ -877,9 +877,9 @@ pub fn link_progress(
                         .items_center()
                         .justify_center()
                         .bg(if label == "USB" {
-                            rgb(0x243a46)
+                            theme::bg_elevated()
                         } else {
-                            rgb(0x283e33)
+                            theme::bg_active()
                         })
                         .text_color(color)
                         .font_family("Segoe Fluent Icons")
@@ -925,7 +925,7 @@ pub fn link_progress(
                 .w(relative(0.39))
                 .h_full()
                 .flex_shrink_0()
-                .bg(rgb(0x1c3034))
+                .bg(theme::illustration())
                 .justify_center()
                 .flex()
                 .flex_col()
@@ -1008,25 +1008,4 @@ pub fn split_card() -> Div {
         .border_1()
         .border_color(theme::border_card())
         .bg(theme::bg_surface())
-}
-pub fn transfer_art(receive: bool) -> Div {
-    use std::sync::{Arc, OnceLock};
-    static SEND: OnceLock<Arc<Image>> = OnceLock::new();
-    static RECEIVE: OnceLock<Arc<Image>> = OnceLock::new();
-    let (slot, data): (_, &[u8]) = if receive {
-        (&RECEIVE, include_bytes!("../../assets/windows-receive.png"))
-    } else {
-        (&SEND, include_bytes!("../../assets/windows-send.png"))
-    };
-    let art = slot
-        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec())))
-        .clone();
-    div()
-        .w(relative(0.39))
-        .flex_shrink_0()
-        .bg(rgb(0x192a2e))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(img(art).w_full().h(px(298.)).object_fit(ObjectFit::Contain))
 }

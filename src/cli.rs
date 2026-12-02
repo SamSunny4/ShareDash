@@ -148,7 +148,7 @@ impl TerminalCli {
         hotspot::cleanup_cached_wlan_profiles().await;
 
         print_wizard_banner();
-        println!("  • Device: {BOLD}{}{RESET}  •  Port: {GREEN}{}{RESET}", self.state.device_name, self.state.server_port);
+        println!("  • Device: {BOLD}{}{RESET}  •  Port: {GREEN}{}{RESET}", self.state.device_name(), self.state.server_port);
         println!();
 
         self.clone().spawn_incoming_transfer_monitor();
@@ -524,7 +524,7 @@ impl TerminalCli {
             // 2. Check mDNS / UDP network peers
             let net_peers = self.state.discovery.get_active_peers();
             if let Some(peer) = net_peers.into_iter().find(|p| {
-                p.friendly_name != self.state.device_name
+                p.friendly_name != self.state.device_name()
                     && (p.os_name == "Windows"
                         || p.friendly_name.contains("PC")
                         || p.friendly_name.contains("ShareDash")
@@ -613,7 +613,7 @@ impl TerminalCli {
         let (i_am_host, selected_band, host_reason) = hotspot::select_optimal_pc_to_pc_host(
             &pc_caps,
             &remote_caps_ref,
-            &self.state.device_name,
+            &self.state.device_name(),
             &discovered_pc_name,
         );
 
@@ -873,7 +873,7 @@ impl TerminalCli {
         let pin = format!("{:06}", rand::random::<u32>() % 1_000_000);
         let body = serde_json::json!({
             "initiator_device_id": self.state.device_id,
-            "initiator_name": self.state.device_name,
+            "initiator_name": self.state.device_name(),
             "initiator_ip": initiator_ip,
             "pin_code": pin,
             "app_version": env!("CARGO_PKG_VERSION"),

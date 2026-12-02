@@ -11,6 +11,7 @@ use gpui::*;
 pub struct PcToPcViewState {
     pub current_phase: u8,
     pub is_scanning: bool,
+    pub connecting: bool,
     pub pc_wifi_standard: String,
     pub pc_wifi_phy: u32,
     pub pc_wifi_enabled: bool,
@@ -30,6 +31,7 @@ impl Default for PcToPcViewState {
         Self {
             current_phase: 1,
             is_scanning: false,
+            connecting: false,
             pc_wifi_standard: "Wi-Fi 6 (802.11ax)".into(),
             pc_wifi_phy: 1200,
             pc_wifi_enabled: true,
@@ -48,9 +50,10 @@ impl Default for PcToPcViewState {
 
 pub fn render_pc2pc_view(
     state: &PcToPcViewState,
+    animate: bool,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_start_scan: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_connect_pc: impl Fn(String, String, u16) + 'static + Send + Sync,
+    on_connect_pc: impl Fn(&(String, u16), &mut Window, &mut App) + 'static,
     on_manual_connect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_proceed_to_send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -74,6 +77,7 @@ pub fn render_pc2pc_view(
             ))
             .child(back_button().on_click(on_back)),
     );
+    if state.connecting || (!state.wifi_ready && state.current_phase>=3) {root = root.child(super::waiting::connecting("Connecting",animate));}
     root = root.child(connection_steps(
         state.current_phase,
         ["Radios", "Discovery", "Host", "Wi-Fi", "Ready"],
@@ -110,7 +114,7 @@ pub fn render_pc2pc_view(
 
     // ── Phase 2: Peer Discovery ───────────
     if state.current_phase >= 2 {
-        let on_connect_arc = std::sync::Arc::new(on_connect_pc);
+        let on_connect_arc = std::rc::Rc::new(on_connect_pc);
         let mut p2_card = div()
             .w_full()
             .p_4()
@@ -174,7 +178,6 @@ pub fn render_pc2pc_view(
                     let dev_name = dev.name.clone();
                     let dev_addr = dev.address.clone();
                     let connect_cb = on_connect_arc.clone();
-                    let dev_name_click = dev_name.clone();
                     let dev_addr_click = dev_addr.clone();
                     let port = dev.port;
 
@@ -211,12 +214,8 @@ pub fn render_pc2pc_view(
                         )
                         .child(
                             action_button(&format!("btn-connect-{}", dev_name), "Connect", true)
-                                .on_click(move |_, _, _| {
-                                    connect_cb(
-                                        dev_name_click.clone(),
-                                        dev_addr_click.clone(),
-                                        port,
-                                    );
+                                .on_click(move |_, window, cx| {
+                                    connect_cb(&(dev_addr_click.clone(),port),window,cx);
                                 }),
                         )
                 }),

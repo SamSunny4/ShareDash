@@ -45,7 +45,7 @@ pub struct OutgoingPairInfo {
 #[derive(Clone)]
 pub struct AppState {
     pub device_id: String,
-    pub device_name: String,
+    pub receive_directory: Arc<Mutex<PathBuf>>,
     pub server_port: u16,
     pub pairing_mgr: Arc<PairingManager>,
     pub discovery: Arc<PeerDiscovery>,
@@ -56,6 +56,18 @@ pub struct AppState {
     pub active_paired_peer: Arc<Mutex<Option<String>>>,
     pub outgoing_pair: Arc<Mutex<Option<OutgoingPairInfo>>>,
     pub active_sender_cancel_flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AppState {
+    pub fn device_name(&self) -> String {
+        self.pairing_mgr.device_name.lock().clone()
+    }
+}
+
+pub fn default_receive_directory() -> PathBuf {
+    std::env::var_os("USERPROFILE").map(PathBuf::from)
+        .map(|p|p.join("Downloads").join("ShareDash_Received"))
+        .unwrap_or_else(||PathBuf::from("downloads"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -128,8 +140,8 @@ pub async fn get_device_info(State(state): State<AppState>) -> impl IntoResponse
     }
 
     Json(DeviceInfoResponse {
+        device_name: state.device_name(),
         device_id: state.device_id,
-        device_name: state.device_name,
         os_name: std::env::consts::OS.to_string(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         server_port: state.server_port,
@@ -574,7 +586,7 @@ pub async fn respond_to_pair_request(
     };
 
     if let Some((initiator_ip, initiator_port, is_accept)) = pair_info {
-        let target_name = state.device_name.clone();
+        let target_name = state.device_name();
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(5))
             .build()
@@ -667,7 +679,7 @@ pub async fn connect_to_remote_peer(
         effective_target_ip, port, payload.pin_code, target_url
     );
 
-    let my_name = state.device_name.clone();
+    let my_name = state.device_name();
     let my_id = state.device_id.clone();
     let my_ip = local_ip_address::local_ip().map(|ip| ip.to_string()).unwrap_or_else(|_| "127.0.0.1".to_string());
 
@@ -726,10 +738,8 @@ pub async fn get_pairing_status(State(state): State<AppState>) -> impl IntoRespo
     }))
 }
 
-pub async fn open_received_folder() -> impl IntoResponse {
-    let download_dir = std::env::var("USERPROFILE")
-        .map(|p| PathBuf::from(p).join("Downloads").join("ShareDash_Received"))
-        .unwrap_or_else(|_| PathBuf::from("downloads"));
+pub async fn open_received_folder(State(state): State<AppState>) -> impl IntoResponse {
+    let download_dir = state.receive_directory.lock().clone();
     let _ = std::fs::create_dir_all(&download_dir);
 
     #[cfg(target_os = "windows")]
@@ -991,9 +1001,7 @@ pub async fn upload_and_transfer_files(
     use tokio::io::AsyncWriteExt;
 
     let transfer_id = Uuid::new_v4();
-    let download_dir = std::env::var("USERPROFILE")
-        .map(|p| PathBuf::from(p).join("Downloads").join("ShareDash_Received"))
-        .unwrap_or_else(|_| PathBuf::from("downloads"));
+    let download_dir = state.receive_directory.lock().clone();
 
     std::fs::create_dir_all(&download_dir).map_err(|e| {
         (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to create download folder: {}", e))
@@ -1284,9 +1292,7 @@ pub async fn receive_transfer_chunk(
             let f = s.lock().file_handle.clone();
             (s.clone(), f)
         } else {
-            let download_dir = std::env::var("USERPROFILE")
-                .map(|p| PathBuf::from(p).join("Downloads").join("ShareDash_Received"))
-                .unwrap_or_else(|_| PathBuf::from("downloads"));
+            let download_dir = state.receive_directory.lock().clone();
             let _ = std::fs::create_dir_all(&download_dir);
             let target_path = download_dir.join(&file_name);
 

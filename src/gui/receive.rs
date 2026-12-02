@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -305,14 +304,4 @@ pub(super) async fn monitor(
             Err(broadcast::error::RecvError::Closed) => break,
         }
     }
-}
-
-pub(super) fn download_directory() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(|profile| {
-            PathBuf::from(profile)
-                .join("Downloads")
-                .join("ShareDash_Received")
-        })
-        .unwrap_or_else(|| PathBuf::from("downloads"))
 }

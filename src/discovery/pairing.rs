@@ -25,7 +25,7 @@ pub struct PairingSession {
 pub struct PairingManager {
     sessions: Arc<Mutex<HashMap<Uuid, PairingSession>>>,
     device_id: String,
-    device_name: String,
+    pub(crate) device_name: Arc<Mutex<String>>,
 }
 
 impl PairingManager {
@@ -33,7 +33,7 @@ impl PairingManager {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             device_id,
-            device_name,
+            device_name: Arc::new(Mutex::new(device_name)),
         }
     }
 
@@ -48,12 +48,15 @@ impl PairingManager {
         let pin_code = format!("{:06}", rng.gen_range(100_000..999_999));
 
         // Format pairing URL for phone camera QR scan
-        let pairing_payload = format!(
-            "sharedash://pair?session={}&pin={}&host={}&name={}",
-            session_id, pin_code, server_endpoint, self.device_name
-        );
+        let name = self.device_name.lock().clone();
+        let mut pairing_payload = reqwest::Url::parse("sharedash://pair")?;
+        pairing_payload.query_pairs_mut()
+            .append_pair("session", &session_id.to_string())
+            .append_pair("pin", &pin_code)
+            .append_pair("host", server_endpoint)
+            .append_pair("name", &name);
 
-        let qr = QrCode::new(pairing_payload.as_bytes())
+        let qr = QrCode::new(pairing_payload.as_str().as_bytes())
             .map_err(|e| anyhow!("Failed to generate QR code: {}", e))?;
 
         let svg_image = qr
@@ -66,7 +69,7 @@ impl PairingManager {
         let session = PairingSession {
             session_id,
             pin_code,
-            device_name: self.device_name.clone(),
+            device_name: name,
             server_endpoint: server_endpoint.to_string(),
             qr_svg: svg_image,
             created_at: Utc::now().timestamp(),

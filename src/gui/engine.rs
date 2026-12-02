@@ -79,6 +79,7 @@ pub struct PairedEndpoint {
 }
 
 pub struct GuiEngine {
+    pub(super) preferences: super::settings::Preferences,
     pub state: AppState,
     pub paired_endpoint: Mutex<Option<PairedEndpoint>>,
     pub tokio_handle: tokio::runtime::Handle,
@@ -95,6 +96,8 @@ impl GuiEngine {
     }
 
     async fn start_on(addr: SocketAddr, name: String, db_path: PathBuf, manage_adb: bool) -> anyhow::Result<Self> {
+        let preferences = if manage_adb { super::settings::Preferences::load()? } else { Default::default() };
+        let name = if name == "ShareDash Desktop" { preferences.name.clone().unwrap_or(name) } else { name };
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let port = listener.local_addr()?.port();
         transfer_log::record("gui_start", json!({"version":env!("CARGO_PKG_VERSION"), "port":port}));
@@ -123,9 +126,9 @@ impl GuiEngine {
 
         let manifest_db = Arc::new(ManifestDb::open(&db_path)?);
         let pairing_mgr = Arc::new(PairingManager::new(device_id.clone(), name.clone()));
-        let discovery = Arc::new(PeerDiscovery::new(
+        let discovery = Arc::new(PeerDiscovery::with_name(
             device_id.clone(),
-            name.clone(),
+            pairing_mgr.device_name.clone(),
             std::env::consts::OS.to_string(),
             port,
         ));
@@ -139,7 +142,7 @@ impl GuiEngine {
 
         let state = AppState {
             device_id,
-            device_name: name,
+            receive_directory: Arc::new(Mutex::new(preferences.destination())),
             server_port: port,
             pairing_mgr,
             discovery,
@@ -243,6 +246,7 @@ impl GuiEngine {
         });
 
         Ok(Self {
+            preferences,
             paired_endpoint: Mutex::new(None),
             state,
             tokio_handle: tokio::runtime::Handle::current(),
@@ -453,9 +457,10 @@ impl GuiEngine {
         let initiator_ip = ip.parse().ok().and_then(route_source).unwrap_or(Ipv4Addr::LOCALHOST);
 
         let pin = format!("{:06}", rand::random::<u32>() % 1_000_000);
+        let initiator_name = self.state.device_name();
         let body = serde_json::json!({
             "initiator_device_id": self.state.device_id,
-            "initiator_name": self.state.device_name,
+            "initiator_name": initiator_name,
             "initiator_ip": initiator_ip,
             "initiator_port": self.state.server_port,
             "pin_code": pin,
@@ -474,7 +479,7 @@ impl GuiEngine {
         loop {
             if let Ok(response) = client.get(format!("{base}/api/v1/pair/status")).send().await {
                 if let Ok(status) = response.json::<serde_json::Value>().await {
-                    if status["is_paired"] == true && status["paired_device_name"] == self.state.device_name {
+                    if status["is_paired"] == true && status["paired_device_name"] == initiator_name {
                         let info = self.peer_info_at(ip, port).await.unwrap_or_default();
                         let name = info["device_name"].as_str().unwrap_or(ip).to_owned();
                         *self.paired_endpoint.lock() = Some(PairedEndpoint {
@@ -1081,7 +1086,7 @@ mod direct_tests {
         let url = format!("http://127.0.0.1:{}/api/v1/transfers/chunk", engine.state.server_port);
         let id = uuid::Uuid::new_v4().to_string();
         let name = format!("sharedash-retry-{id}.bin");
-        let path = receive::download_directory().join(&name);
+        let path = engine.state.receive_directory.lock().join(&name);
         let send = |index: u32, byte: u8| client.post(&url)
             .header("x-file-name", &name).header("x-transfer-id", &id)
             .header("x-file-size", 3).header("x-total-chunks", 3)

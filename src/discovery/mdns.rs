@@ -88,7 +88,7 @@ fn default_true() -> bool {
 pub struct PeerDiscovery {
     peers: Arc<Mutex<HashMap<String, DiscoveredPeer>>>,
     device_id: String,
-    friendly_name: String,
+    friendly_name: Arc<Mutex<String>>,
     os_name: String,
     server_port: u16,
     stop_flag: Arc<AtomicBool>,
@@ -101,6 +101,10 @@ impl PeerDiscovery {
         os_name: String,
         server_port: u16,
     ) -> Self {
+        Self::with_name(device_id, Arc::new(Mutex::new(friendly_name)), os_name, server_port)
+    }
+
+    pub(crate) fn with_name(device_id: String, friendly_name: Arc<Mutex<String>>, os_name: String, server_port: u16) -> Self {
         Self {
             peers: Arc::new(Mutex::new(HashMap::new())),
             device_id,
@@ -128,7 +132,7 @@ impl PeerDiscovery {
         // 1. Broadcaster Loop
         let beacon = PeerBeacon {
             device_id: self.device_id.clone(),
-            friendly_name: self.friendly_name.clone(),
+            friendly_name: self.friendly_name.lock().clone(),
             os_name: self.os_name.clone(),
             server_port: self.server_port,
             app_version: CURRENT_APP_VERSION.to_string(),
@@ -137,11 +141,13 @@ impl PeerDiscovery {
         };
 
         let socket_broadcast = socket.clone();
+        let broadcast_name = self.friendly_name.clone();
         let stop_broadcast = self.stop_flag.clone();
 
         tokio::spawn(async move {
             while !stop_broadcast.load(Ordering::SeqCst) {
                 let mut current_beacon = beacon.clone();
+                current_beacon.friendly_name = broadcast_name.lock().clone();
                 current_beacon.timestamp_ms = Utc::now().timestamp_millis();
                 if let Ok(bytes) = serde_json::to_vec(&current_beacon) {
                     let mut targets: Vec<SocketAddr> = vec![

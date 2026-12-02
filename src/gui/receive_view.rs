@@ -1,19 +1,27 @@
 use gpui::{prelude::FluentBuilder, *};
 
-use super::receive::{download_directory, ReceiveActivity, ReceiveStatus, ReceivedFile};
+use super::receive::{ReceiveActivity, ReceiveStatus, ReceivedFile};
 use super::theme;
 use super::widgets::{action_button, format_bytes, panel, section_title, status_pill};
 
 pub(super) fn render_receive_view(
     activity: &ReceiveActivity,
     device_name: &str,
+    peer: Option<&str>,
+    destination: &std::path::Path,
+    animate: bool,
     open_folder: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     let featured = activity
         .files
         .iter()
         .find(|file| file.status.is_active())
-        .or_else(|| activity.files.first());
+        .or_else(|| {
+            activity
+                .files
+                .first()
+                .filter(|f| peer.is_none() || f.status == ReceiveStatus::Failed)
+        });
     let heading = match featured.map(|f| f.status) {
         Some(ReceiveStatus::Receiving) => "Receiving",
         Some(ReceiveStatus::Saving) => "Saving",
@@ -21,7 +29,7 @@ pub(super) fn render_receive_view(
         Some(ReceiveStatus::Failed) => "Transfer interrupted",
         None => "Receive files",
     };
-    let destination = download_directory();
+
     let folder_button =
         action_button("receive-open-folder", "Open folder", false).on_click(open_folder);
     let mut root = div().flex().flex_col().gap_5().p_6().child(
@@ -37,7 +45,10 @@ pub(super) fn render_receive_view(
     } else {
         root = root.child(
             super::widgets::split_card()
-                .child(super::widgets::transfer_art(true))
+                .child(super::illustration::illustration(
+                    super::illustration::Illustration::Receive,
+                    animate,
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -51,12 +62,17 @@ pub(super) fn render_receive_view(
                             div()
                                 .text_size(px(25.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Ready to receive"),
+                                .child(if peer.is_some() {
+                                    "Waiting for files"
+                                } else {
+                                    "Ready to receive"
+                                }),
                         )
                         .child(
-                            div()
-                                .text_color(theme::text_secondary())
-                                .child(format!("Visible nearby as {device_name}")),
+                            div().text_color(theme::text_secondary()).child(
+                                peer.map(|p| format!("Connected to {p}"))
+                                    .unwrap_or_else(|| format!("Visible nearby as {device_name}")),
+                            ),
                         )
                         .child(
                             div()
@@ -76,20 +92,23 @@ pub(super) fn render_receive_view(
                 ),
         );
     }
-    root.when(activity.files.len() > 1, |el| {
-        el.child(
-            panel()
-                .gap_2()
-                .child(section_title("Recent transfers"))
-                .children(
-                    activity
-                        .files
-                        .iter()
-                        .filter(|file| featured.is_none_or(|featured| file.id != featured.id))
-                        .map(file_row),
-                ),
-        )
-    })
+    root.when(
+        activity.files.len() > usize::from(featured.is_some()),
+        |el| {
+            el.child(
+                panel()
+                    .gap_2()
+                    .child(section_title("Recent transfers"))
+                    .children(
+                        activity
+                            .files
+                            .iter()
+                            .filter(|file| featured.is_none_or(|featured| file.id != featured.id))
+                            .map(file_row),
+                    ),
+            )
+        },
+    )
 }
 
 fn featured_card(file: Option<&ReceivedFile>, _port: u16) -> Div {
@@ -121,11 +140,11 @@ fn featured_card(file: Option<&ReceivedFile>, _port: u16) -> Div {
         .p_6()
         .rounded(theme::corner_xl())
         .border_1()
-        .border_color(rgb(0x335057))
+        .border_color(theme::border_card())
         .bg(linear_gradient(
             125.,
-            linear_color_stop(rgb(0x1c3339), 0.),
-            linear_color_stop(rgb(0x151c27), 1.),
+            linear_color_stop(theme::illustration(), 0.),
+            linear_color_stop(theme::bg_surface(), 1.),
         ))
         .child(
             div()
@@ -140,8 +159,8 @@ fn featured_card(file: Option<&ReceivedFile>, _port: u16) -> Div {
                         .size(px(66.))
                         .rounded(theme::corner_lg())
                         .border_1()
-                        .border_color(rgb(0x426069))
-                        .bg(rgb(0x243f45))
+                        .border_color(theme::border_card())
+                        .bg(theme::bg_active())
                         .text_color(color)
                         .text_size(px(36.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -207,7 +226,7 @@ fn progress_details(file: &ReceivedFile, color: Hsla) -> Div {
                     .h(px(8.))
                     .overflow_hidden()
                     .rounded_full()
-                    .bg(rgb(0x0f181f))
+                    .bg(theme::bg_inset())
                     .child(
                         div()
                             .h_full()

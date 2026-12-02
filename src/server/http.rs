@@ -86,7 +86,7 @@ impl Server {
 
         let state = AppState {
             device_id: self.device_id,
-            device_name: self.device_name,
+            receive_directory: Arc::new(Mutex::new(crate::server::api::default_receive_directory())),
             server_port: self.port,
             pairing_mgr,
             discovery,

@@ -11,7 +11,8 @@ use super::engine::{DiscoveredDevice, GuiEngine, TransferProgressSnapshot};
 use super::home_view::*;
 use super::info_view::*;
 use super::pc2pc_view::*;
-use super::receive::{download_directory, ReceiveActivity};
+use super::receive::ReceiveActivity;
+use super::settings::Preferences;
 use super::receive_view::render_receive_view;
 use super::theme;
 use super::transfer_view::*;
@@ -27,6 +28,7 @@ pub enum ActiveView {
     Transfer,
     Receive,
     Info,
+    Settings,
 }
 
 struct HardwareMonitorData {
@@ -84,17 +86,22 @@ pub struct ShareDashApp {
     wizard_job: Option<tokio::task::JoinHandle<()>>,
     wizard_generation: u64,
     mode_selected: bool,
+    pub(super) preferences: Preferences,
+    pub(super) settings_error: Option<String>,
+    pub(super) settings_dialog: bool,
+    pub(super) system_motion: bool,
     recent_sends: Vec<(String,String)>,
     receive_activity: ReceiveActivity,
 }
 
 impl ShareDashApp {
     pub fn new(engine: Arc<GuiEngine>, cx: &mut Context<Self>) -> Self {
+        theme::apply(engine.preferences.theme);
         let mut app = Self {
             engine: engine.clone(),
             active_view: ActiveView::Transfer,
             home_status: HomeStatus {
-                device_name: engine.state.device_name.clone(),
+                device_name: engine.state.device_name(),
                 server_port: engine.state.server_port,
                 usb_connected: false,
                 usb_name: None,
@@ -109,6 +116,10 @@ impl ShareDashApp {
             transfer_state: TransferViewState::default(),
             info_state: InfoViewState::default(),
             wizard_job: None, wizard_generation: 0, mode_selected: false,
+            preferences: engine.preferences.clone(),
+            settings_error: None,
+            settings_dialog: false,
+            system_motion: super::settings::system_motion_enabled(),
             recent_sends: Vec::new(),
             receive_activity: ReceiveActivity::default(),
         };
@@ -124,7 +135,7 @@ impl ShareDashApp {
         cx.spawn(async move |this, cx| loop {
             let activity = incoming.borrow_and_update().clone();
             let updated = this.update(cx, |view, cx| {
-                if activity.files.first().map(|file| file.id)
+                if view.preferences.follow_incoming && !view.settings_dialog && view.active_view != ActiveView::Settings && activity.files.first().map(|file| file.id)
                     != view.receive_activity.files.first().map(|file| file.id)
                 {
                     view.active_view = ActiveView::Receive;
@@ -350,6 +361,7 @@ impl ShareDashApp {
             if let Some(job) = self.wizard_job.take() { job.abort(); }
         }
         self.active_view = view;
+        if view == ActiveView::Settings {self.system_motion=super::settings::system_motion_enabled();}
         match view {
             ActiveView::Wizard => self.start_wizard_flow(false, cx),
             ActiveView::PcToPc => self.start_pc2pc_flow(cx),
@@ -691,7 +703,7 @@ impl ShareDashApp {
             let (adb_ok, model) = engine.check_adb().await;
             let pc_caps = crate::hotspot::detect_pc_wifi_caps().await;
 
-            let download_dir = download_directory().to_string_lossy().into_owned();
+            let download_dir = engine.state.receive_directory.lock().clone().to_string_lossy().into_owned();
 
             let _ = tx.send(InfoViewState {
                 interfaces: ifaces,
@@ -864,7 +876,7 @@ impl Render for ShareDashApp {
                         let ip = endpoint.ip;
                         let port = endpoint.port;
                         let id = this.engine.state.device_id.clone();
-                        let name = this.engine.state.device_name.clone();
+                        let name = this.engine.state.device_name();
                         this.engine.tokio_handle.spawn(async move {
                             if let Ok(client) = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build() {
                                 let _ = client.post(format!("http://{ip}:{port}/api/v1/pair/respond"))
@@ -885,9 +897,20 @@ impl Render for ShareDashApp {
                 })));
         }
 
-        root = root.child(sidebar.child(div().flex_1()).child(div().border_t_1().border_color(theme::border_card()).p_3().flex().flex_col().child(self.home_status.device_name.clone()).child(div().text_xs().text_color(theme::text_muted()).child("This PC"))));
+        let settings_tile = div().id("sidebar-settings").tab_index(0).cursor_pointer()
+            .rounded(theme::corner_md()).p_3().flex().items_center().gap_2()
+            .bg(if self.active_view==ActiveView::Settings {theme::bg_active()}else{theme::bg_inset()})
+            .hover(|el|el.bg(theme::bg_hover())).focus(|el|el.bg(theme::bg_active()))
+            .child(div().flex_1().min_w(px(0.)).flex().flex_col()
+                .child(div().truncate().child(self.home_status.device_name.clone()))
+                .child(div().text_xs().text_color(theme::text_muted()).child("Settings")))
+            .child(div().font_family("Segoe Fluent Icons").child("\u{e713}"))
+            .on_click(cx.listener(|this,_,_,cx|this.navigate_to(ActiveView::Settings,cx)));
+        root = root.child(sidebar.child(div().flex_1()).child(settings_tile));
+        let animate = self.system_motion && !self.preferences.reduce_motion;
         // ── Active View Dispatcher ────────────────────────────
         let content = match self.active_view {
+            ActiveView::Settings => self.settings_view(cx),
             ActiveView::Home => {
                 render_home_view(
                     &self.home_status,
@@ -895,14 +918,14 @@ impl Render for ShareDashApp {
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::PcToPc, cx)),
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::Transfer, cx)),
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::Info, cx)),
-                    cx.listener(|_, _, _, _| open_download_directory()),
+                    cx.listener(|this, _, _, _| open_download_directory(this.preferences.destination())),
                     cx.listener(|this, _, _, cx| this.respond_to_pair("ACCEPT", cx)),
                     cx.listener(|this, _, _, cx| this.respond_to_pair("REJECT", cx)),
                 )
             }
             ActiveView::Wizard => {
                 render_wizard_view(
-                    &self.wizard_state,
+                    &self.wizard_state, animate,
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::Home, cx)),
                     cx.listener(|this, _, _, cx| {
                         this.wizard_state.logs.push(LogEntry::info("Join the Wi-Fi Direct network shown on your phone."));
@@ -956,20 +979,33 @@ impl Render for ShareDashApp {
                 )
             }
             ActiveView::PcToPc => {
-                let engine_for_connect = self.engine.clone();
                 render_pc2pc_view(
-                    &self.pc2pc_state,
+                    &self.pc2pc_state, animate,
                     cx.listener(|this, _, _, cx| this.navigate_to(ActiveView::Home, cx)),
                     cx.listener(|this, _, _, cx| this.start_pc2pc_flow(cx)),
-                    move |_name, ip, port| {
-                        // Connect to discovered PC
-                        let eng = engine_for_connect.clone();
-                        let handle = eng.tokio_handle.clone();
-                        handle.spawn(async move {
-                            let _ = eng.pair_handshake_target(&ip, port).await;
+                    cx.listener(|this, target: &(String,u16), _, cx| {
+                        if this.pc2pc_state.connecting {return;}
+                        this.pc2pc_state.connecting=true;
+                        cx.notify();
+                        let engine=this.engine.clone();
+                        let (ip,port)=target.clone();
+                        let (tx,rx)=futures::channel::oneshot::channel();
+                        this.engine.tokio_handle.spawn(async move {
+                            let _=tx.send(engine.pair_handshake_target(&ip,port).await);
                         });
-                    },
+                        cx.spawn(async move |this,cx| {
+                            let ok=rx.await.unwrap_or(false);
+                            let _=this.update(cx, |view,cx| {
+                                view.pc2pc_state.connecting=false;
+                                if !ok {view.pc2pc_state.logs.push(LogEntry::fail("Could not connect to the other PC."));}
+                                cx.notify();
+                            });
+                        }).detach();
+                    }),
                     cx.listener(|this, _, _, cx| {
+                        if this.pc2pc_state.connecting {return;}
+                        this.pc2pc_state.connecting=true;
+                        cx.notify();
                         // Manual connect by IP
                         let ip = this.pc2pc_state.manual_ip_input.clone();
                         let ip_for_tokio = ip.clone();
@@ -995,6 +1031,7 @@ impl Render for ShareDashApp {
                         cx.spawn(async move |this, cx| {
                             let ok = rx.await.unwrap_or(false);
                             let _ = this.update(cx, |view, cx| {
+                                view.pc2pc_state.connecting=false;
                                 let parts: Vec<&str> = ip_for_ui.split(':').collect();
                                 let target_ip = parts[0].to_string();
                                 let target_port: u16 =
@@ -1032,6 +1069,7 @@ impl Render for ShareDashApp {
             ActiveView::Transfer => {
                 render_transfer_view(
                     &self.transfer_state,
+                    self.home_status.paired_peer.as_deref(), animate,
                     cx.listener(|this, _, _, cx| {
                         let Some(ip) = this.transfer_state.direct_candidate.clone() else { return };
                         let engine = this.engine.clone();
@@ -1162,7 +1200,9 @@ impl Render for ShareDashApp {
             ActiveView::Receive => render_receive_view(
                 &self.receive_activity,
                 &self.home_status.device_name,
-                cx.listener(|_, _, _, _| open_download_directory()),
+                self.home_status.paired_peer.as_deref().or_else(|| (self.transfer_state.usb_ready || self.transfer_state.wifi_ready).then_some(self.transfer_state.target_name.as_str())),
+                &self.preferences.destination(), animate,
+                cx.listener(|this, _, _, _| open_download_directory(this.preferences.destination())),
             ),
             ActiveView::Info => render_info_view(
                 &self.info_state,
@@ -1179,8 +1219,8 @@ impl Render for ShareDashApp {
                         ])
                         .spawn();
                 }),
-                cx.listener(|_, _, _, _| {
-                    open_download_directory();
+                cx.listener(|this, _, _, _| {
+                    open_download_directory(this.preferences.destination());
                 }),
                 cx.listener(|_, _, _, _| {
                     let dir = super::transfer_log::directory();
@@ -1212,8 +1252,7 @@ impl Render for ShareDashApp {
     }
 }
 
-fn open_download_directory() {
-    let path = download_directory();
+fn open_download_directory(path: PathBuf) {
     if let Err(error) = std::fs::create_dir_all(&path)
         .and_then(|()| std::process::Command::new("explorer").arg(path).spawn())
     {
